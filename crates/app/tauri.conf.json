@@ -47,19 +47,9 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../../vendor/ffmpeg/bin/avcodec-62.dll": "ffmpeg/bin/avcodec-62.dll",
-      "../../vendor/ffmpeg/bin/avdevice-62.dll": "ffmpeg/bin/avdevice-62.dll",
-      "../../vendor/ffmpeg/bin/avfilter-11.dll": "ffmpeg/bin/avfilter-11.dll",
-      "../../vendor/ffmpeg/bin/avformat-62.dll": "ffmpeg/bin/avformat-62.dll",
-      "../../vendor/ffmpeg/bin/avutil-60.dll": "ffmpeg/bin/avutil-60.dll",
-      "../../vendor/ffmpeg/bin/swresample-6.dll": "ffmpeg/bin/swresample-6.dll",
-      "../../vendor/ffmpeg/bin/swscale-9.dll": "ffmpeg/bin/swscale-9.dll",
-      "../../vendor/ffmpeg/bin/ffmpeg.exe": "ffmpeg/bin/ffmpeg.exe",
       "../../LICENSE": "licenses/LICENSE-GPL-3.0.txt",
       "../../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
-      "../../SOURCE_OFFER.txt": "licenses/SOURCE_OFFER.txt",
-      "../../vendor/ffmpeg/LICENSE": "licenses/FFMPEG-LICENSE.txt",
-      "../../vendor/ffmpeg/README.txt": "licenses/FFMPEG-README.txt"
+      "../../SOURCE_OFFER.txt": "licenses/SOURCE_OFFER.txt"
     },
     "windows": {
       "digestAlgorithm": "sha256",

@@ -86,11 +86,15 @@ test.describe("EditorShell, Timeline, ContextualInspector & ExportDialog UX & UI
     await fps30Btn.click();
     await expect(fps30Btn).toHaveAttribute("aria-pressed", "true");
     await expect(fps60Btn).toHaveAttribute("aria-pressed", "false");
-    const fpsColorsDiffer = await Promise.all([
-      fps30Btn.evaluate((el) => getComputedStyle(el).backgroundColor),
-      fps60Btn.evaluate((el) => getComputedStyle(el).backgroundColor),
-    ]);
-    expect(fpsColorsDiffer[0]).not.toBe(fpsColorsDiffer[1]);
+    await expect
+      .poll(async () => {
+        const [c30, c60] = await Promise.all([
+          fps30Btn.evaluate((el) => getComputedStyle(el).backgroundColor),
+          fps60Btn.evaluate((el) => getComputedStyle(el).backgroundColor),
+        ]);
+        return c30 !== c60;
+      })
+      .toBe(true);
 
     await startExportBtn.click();
 
