@@ -157,11 +157,22 @@ pub fn merge_supported_refresh_rates(
 }
 
 #[cfg(target_os = "windows")]
+#[cfg(target_os = "windows")]
 pub fn enumerate_displays() -> Result<Vec<DisplayInfo>, String> {
     win_impl::enumerate_displays()
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub fn enumerate_displays() -> Result<Vec<DisplayInfo>, String> {
+    crate::linux::enumerate_displays()
+}
+
+#[cfg(target_os = "macos")]
+pub fn enumerate_displays() -> Result<Vec<DisplayInfo>, String> {
+    crate::macos::enumerate_displays()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub fn enumerate_displays() -> Result<Vec<DisplayInfo>, String> {
     Ok(Vec::new())
 }

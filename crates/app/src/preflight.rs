@@ -132,7 +132,31 @@ pub fn query_available_disk_bytes(path: &Path) -> Result<u64, String> {
     Ok(free_available)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(unix)]
+pub fn query_available_disk_bytes(path: &Path) -> Result<u64, String> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut candidate = path;
+    while !candidate.exists() {
+        match candidate.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => candidate = parent,
+            _ => break,
+        }
+    }
+    let c_path = CString::new(candidate.as_os_str().as_bytes())
+        .map_err(|e| format!("invalid path for statvfs: {e}"))?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return Err(format!("statvfs failed for '{}'", candidate.display()));
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let avail = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
+    Ok(avail)
+}
+
+#[cfg(not(any(target_os = "windows", unix)))]
 pub fn query_available_disk_bytes(_path: &Path) -> Result<u64, String> {
     Ok(10 * 1024 * 1024 * 1024)
 }
@@ -184,8 +208,12 @@ pub fn build_preflight_report(
         notices.push(PreflightNotice {
             kind: PreflightNoticeKind::HdrSdrTonemap,
             severity: NoticeSeverity::Info,
-            message: "HDR display active — Windows DWM will tone-map capture to SDR (BT.709)."
-                .to_string(),
+            message: if cfg!(target_os = "windows") {
+                "HDR display active - Windows DWM will tone-map capture to SDR (BT.709)."
+                    .to_string()
+            } else {
+                "HDR display active - capture will be tone-mapped to SDR (BT.709).".to_string()
+            },
             action_hint: None,
         });
     }

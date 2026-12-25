@@ -462,7 +462,7 @@ export function EditorShell() {
     setProxyNotice(null);
 
     if (!tauri || !isWebGpuAvailable() || typeof VideoDecoder === "undefined") {
-      setPipelineBadge(tauri ? "HTML5 Fallback" : "Synthetic");
+      setPipelineBadge(tauri ? "Canvas 2D" : "Synthetic");
       return;
     }
 
@@ -513,7 +513,7 @@ export function EditorShell() {
       }
 
       if (!support.supported) {
-        setPipelineBadge("HTML5 Fallback");
+        setPipelineBadge("Canvas 2D");
         return;
       }
 
@@ -704,7 +704,7 @@ export function EditorShell() {
       }
       disposeGpuRenderer();
       setUseWebGpuCanvas(false);
-      setPipelineBadge("HTML5 Fallback");
+      setPipelineBadge("Canvas 2D");
     }
   };
 

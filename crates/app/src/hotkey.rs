@@ -3,7 +3,13 @@ use encode::QualityMode;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "macos")]
+pub const DEFAULT_HOTKEY: &str = "Cmd+Shift+R";
+#[cfg(not(target_os = "macos"))]
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+R";
+#[cfg(target_os = "macos")]
+pub const DEFAULT_PAUSE_HOTKEY: &str = "Cmd+Shift+P";
+#[cfg(not(target_os = "macos"))]
 pub const DEFAULT_PAUSE_HOTKEY: &str = "Ctrl+Shift+P";
 pub const DEFAULT_COUNTDOWN_SECONDS: u8 = 0;
 
@@ -161,25 +167,64 @@ impl AppSettings {
 }
 
 pub fn default_settings_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        PathBuf::from(local_app_data)
+        return PathBuf::from(local_app_data)
             .join("Acuta")
-            .join("settings.json")
-    } else {
-        std::env::temp_dir().join("acuta_settings.json")
+            .join("settings.json");
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("Acuta")
+            .join("settings.json");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join("acuta").join("settings.json");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("acuta")
+                .join("settings.json");
+        }
+    }
+    std::env::temp_dir().join("acuta_settings.json")
 }
 
 pub fn default_recordings_dir() -> PathBuf {
-    if let Ok(user_profile) = std::env::var("USERPROFILE") {
-        PathBuf::from(user_profile).join("Videos").join("Acuta")
-    } else if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        PathBuf::from(local_app_data)
-            .join("Acuta")
-            .join("Recordings")
-    } else {
-        std::env::temp_dir().join("Acuta")
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(user_profile) = std::env::var("USERPROFILE") {
+            return PathBuf::from(user_profile).join("Videos").join("Acuta");
+        } else if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            return PathBuf::from(local_app_data)
+                .join("Acuta")
+                .join("Recordings");
+        }
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join("Movies").join("Acuta");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg_videos) = std::env::var("XDG_VIDEOS_DIR") {
+            if !xdg_videos.trim().is_empty() {
+                return PathBuf::from(xdg_videos).join("Acuta");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join("Videos").join("Acuta");
+        }
+    }
+    std::env::temp_dir().join("Acuta")
 }
 
 pub const MOD_ALT_BIT: u32 = 0x0001;
@@ -236,6 +281,11 @@ impl HotkeySpec {
             parts.push("Shift".to_string());
         }
         if (self.modifiers & MOD_WIN_BIT) != 0 {
+            #[cfg(target_os = "macos")]
+            parts.push("Cmd".to_string());
+            #[cfg(target_os = "linux")]
+            parts.push("Super".to_string());
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             parts.push("Win".to_string());
         }
         parts.push(vk_to_name(self.vk));
@@ -261,7 +311,7 @@ pub fn parse_hotkey(input: &str) -> Result<HotkeySpec, String> {
             "ctrl" | "control" => modifiers |= MOD_CONTROL_BIT,
             "alt" => modifiers |= MOD_ALT_BIT,
             "shift" => modifiers |= MOD_SHIFT_BIT,
-            "win" | "super" | "meta" => modifiers |= MOD_WIN_BIT,
+            "win" | "super" | "meta" | "cmd" | "command" => modifiers |= MOD_WIN_BIT,
             other => {
                 if key.is_some() {
                     return Err(format!("hotkey '{input}' specifies more than one key"));

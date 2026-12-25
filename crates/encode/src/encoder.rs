@@ -105,6 +105,7 @@ pub enum GpuVendor {
     Nvidia,
     Amd,
     Intel,
+    Apple,
     Software,
 }
 
@@ -125,12 +126,17 @@ pub enum EncoderBackend {
     HevcNvenc,
     HevcAmf,
     HevcQsv,
+    HevcVideoToolbox,
+    HevcVaapi,
     Av1Nvenc,
     Av1Amf,
     Av1Qsv,
+    Av1Vaapi,
     H264Nvenc,
     H264Amf,
     H264Qsv,
+    H264VideoToolbox,
+    H264Vaapi,
     LibX264,
     LibX265,
     LibVpxVp9,
@@ -143,12 +149,17 @@ impl EncoderBackend {
             Self::HevcNvenc => "hevc_nvenc",
             Self::HevcAmf => "hevc_amf",
             Self::HevcQsv => "hevc_qsv",
+            Self::HevcVideoToolbox => "hevc_videotoolbox",
+            Self::HevcVaapi => "hevc_vaapi",
             Self::Av1Nvenc => "av1_nvenc",
             Self::Av1Amf => "av1_amf",
             Self::Av1Qsv => "av1_qsv",
+            Self::Av1Vaapi => "av1_vaapi",
             Self::H264Nvenc => "h264_nvenc",
             Self::H264Amf => "h264_amf",
             Self::H264Qsv => "h264_qsv",
+            Self::H264VideoToolbox => "h264_videotoolbox",
+            Self::H264Vaapi => "h264_vaapi",
             Self::LibX264 => "libx264",
             Self::LibX265 => "libx265",
             Self::LibVpxVp9 => "libvpx-vp9",
@@ -158,9 +169,21 @@ impl EncoderBackend {
 
     pub fn codec(self) -> CodecKind {
         match self {
-            Self::HevcNvenc | Self::HevcAmf | Self::HevcQsv | Self::LibX265 => CodecKind::Hevc,
-            Self::Av1Nvenc | Self::Av1Amf | Self::Av1Qsv | Self::LibSvtAv1 => CodecKind::Av1,
-            Self::H264Nvenc | Self::H264Amf | Self::H264Qsv | Self::LibX264 => CodecKind::H264,
+            Self::HevcNvenc
+            | Self::HevcAmf
+            | Self::HevcQsv
+            | Self::HevcVideoToolbox
+            | Self::HevcVaapi
+            | Self::LibX265 => CodecKind::Hevc,
+            Self::Av1Nvenc | Self::Av1Amf | Self::Av1Qsv | Self::Av1Vaapi | Self::LibSvtAv1 => {
+                CodecKind::Av1
+            }
+            Self::H264Nvenc
+            | Self::H264Amf
+            | Self::H264Qsv
+            | Self::H264VideoToolbox
+            | Self::H264Vaapi
+            | Self::LibX264 => CodecKind::H264,
             Self::LibVpxVp9 => CodecKind::Vp9,
         }
     }
@@ -170,6 +193,8 @@ impl EncoderBackend {
             Self::HevcNvenc | Self::Av1Nvenc | Self::H264Nvenc => GpuVendor::Nvidia,
             Self::HevcAmf | Self::Av1Amf | Self::H264Amf => GpuVendor::Amd,
             Self::HevcQsv | Self::Av1Qsv | Self::H264Qsv => GpuVendor::Intel,
+            Self::HevcVideoToolbox | Self::H264VideoToolbox => GpuVendor::Apple,
+            Self::HevcVaapi | Self::Av1Vaapi | Self::H264Vaapi => GpuVendor::Amd,
             Self::LibX264 | Self::LibX265 | Self::LibVpxVp9 | Self::LibSvtAv1 => {
                 GpuVendor::Software
             }
@@ -210,6 +235,9 @@ pub fn fallback_chain(mode: QualityMode, available_vendors: &[GpuVendor]) -> Vec
 
     match mode {
         QualityMode::Standard => {
+            if has(GpuVendor::Apple) {
+                chain.push(EncoderBackend::HevcVideoToolbox);
+            }
             if has(GpuVendor::Nvidia) {
                 chain.push(EncoderBackend::HevcNvenc);
             }
@@ -230,6 +258,9 @@ pub fn fallback_chain(mode: QualityMode, available_vendors: &[GpuVendor]) -> Vec
                 chain.push(EncoderBackend::Av1Qsv);
             }
 
+            if has(GpuVendor::Apple) {
+                chain.push(EncoderBackend::H264VideoToolbox);
+            }
             if has(GpuVendor::Nvidia) {
                 chain.push(EncoderBackend::H264Nvenc);
             }

@@ -1,10 +1,18 @@
+#[cfg(target_os = "windows")]
 use crate::encoder::{
     evaluate_throughput_budget, fallback_chain, CodecKind, EncodeConfig, EncodeError,
     EncoderBackend, GpuVendor, QualityMode, ThroughputAdvisory, VideoEncoder,
 };
+#[cfg(not(target_os = "windows"))]
+use crate::encoder::{
+    evaluate_throughput_budget, CodecKind, EncodeError, EncoderBackend, QualityMode,
+    ThroughputAdvisory,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "windows")]
+use std::time::Instant;
 
 pub const PROFILE_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_PROBE_TIMEOUT_MS: u64 = 5_000;
@@ -124,13 +132,37 @@ impl EncoderCapabilityProfile {
 }
 
 pub fn default_profile_cache_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        PathBuf::from(local_app_data)
+        return PathBuf::from(local_app_data)
             .join("Acuta")
-            .join("encoder_profile.json")
-    } else {
-        std::env::temp_dir().join("acuta_encoder_profile.json")
+            .join("encoder_profile.json");
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Caches")
+            .join("Acuta")
+            .join("encoder_profile.json");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg)
+                    .join("acuta")
+                    .join("encoder_profile.json");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".cache")
+                .join("acuta")
+                .join("encoder_profile.json");
+        }
+    }
+    std::env::temp_dir().join("acuta_encoder_profile.json")
 }
 
 pub fn compute_hardware_fingerprint(adapters: &[(u32, u32, &str)]) -> String {

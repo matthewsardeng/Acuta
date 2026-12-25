@@ -79,8 +79,10 @@ export interface AppSettings {
 }
 
 export interface FirstRunGuidance {
+  platform?: "windows" | "macos" | "linux";
   mic_device_count: number;
   is_elevated: boolean;
+  screen_recording_permitted?: boolean;
   ffmpeg_ready: boolean;
   updater_configured: boolean;
   license_spdx: string;

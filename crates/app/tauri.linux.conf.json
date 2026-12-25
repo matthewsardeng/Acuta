@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage", "rpm"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "../../LICENSE": "licenses/LICENSE-GPL-3.0.txt",
+      "../../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
+      "../../SOURCE_OFFER.txt": "licenses/SOURCE_OFFER.txt"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["ffmpeg", "pulseaudio-utils", "libayatana-appindicator3-1"]
+      },
+      "rpm": {
+        "depends": ["ffmpeg", "pulseaudio-utils"]
+      }
+    }
+  }
+}

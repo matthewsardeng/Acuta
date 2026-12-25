@@ -27,6 +27,12 @@ tauri-plugin-updater = "2"
 telemetry-format = { path = "../telemetry-format" }
 telemetry-win = { path = "../telemetry-win" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+window-vibrancy = "0.8"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 window-vibrancy = "0.8"
 windows = { version = "0.62", features = [

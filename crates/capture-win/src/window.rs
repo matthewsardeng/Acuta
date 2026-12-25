@@ -183,7 +183,21 @@ pub fn enumerate_windows_with_options(
     win_impl::enumerate_windows_with_options(options)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub fn enumerate_windows_with_options(
+    _options: &WindowEnumOptions,
+) -> Result<Vec<WindowInfo>, String> {
+    crate::linux::enumerate_windows()
+}
+
+#[cfg(target_os = "macos")]
+pub fn enumerate_windows_with_options(
+    _options: &WindowEnumOptions,
+) -> Result<Vec<WindowInfo>, String> {
+    crate::macos::enumerate_windows()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub fn enumerate_windows_with_options(
     _options: &WindowEnumOptions,
 ) -> Result<Vec<WindowInfo>, String> {
@@ -258,7 +272,17 @@ pub fn inspect_window_availability(hwnd: isize) -> WindowAvailability {
     win_impl::inspect_window_availability(hwnd)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub fn inspect_window_availability(hwnd: isize) -> WindowAvailability {
+    crate::linux::inspect_window_availability(hwnd)
+}
+
+#[cfg(target_os = "macos")]
+pub fn inspect_window_availability(hwnd: isize) -> WindowAvailability {
+    crate::macos::inspect_window_availability(hwnd)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub fn inspect_window_availability(_hwnd: isize) -> WindowAvailability {
     WindowAvailability::Capturable
 }

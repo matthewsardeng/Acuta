@@ -1,4 +1,4 @@
-name: Release (Windows NSIS & MSI)
+name: Release (Windows, macOS & Linux)
 
 on:
   push:
@@ -114,24 +114,7 @@ jobs:
             Pop-Location
           }
 
-      - name: Generate SHA-256 checksums
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $files = @(
-            Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue
-            Get-ChildItem -Path "target/release/bundle/msi" -Filter "*.msi" -ErrorAction SilentlyContinue
-          )
-          if ($files.Count -eq 0) {
-            throw "No installer artifacts found under target/release/bundle"
-          }
-          $lines = foreach ($file in $files) {
-            $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($file.Name)"
-          }
-          Set-Content -Path "target/release/bundle/SHA256SUMS.txt" -Value $lines -Encoding ascii
-
-      - name: Upload Windows installers & checksums
+      - name: Upload Windows installers
         uses: actions/upload-artifact@v4
         with:
           name: acuta-windows-x64-installers
@@ -140,68 +123,163 @@ jobs:
             target/release/bundle/nsis/*.sig
             target/release/bundle/msi/*.msi
             target/release/bundle/msi/*.sig
-            target/release/bundle/SHA256SUMS.txt
           if-no-files-found: error
 
+  build-macos-release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install FFmpeg
+        run: brew install ffmpeg
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build WASM crates & UI
+        run: |
+          cargo build -p motion-core --lib --target wasm32-unknown-unknown --release
+          cargo build -p render --lib --target wasm32-unknown-unknown --release
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui build
+
+      - name: Build macOS DMG & App bundle (Tauri 2)
+        run: |
+          cd crates/app
+          pnpm dlx @tauri-apps/cli@2 build --config tauri.macos.conf.json --bundles dmg app
+
+      - name: Upload macOS installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: acuta-macos-arm64-installers
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/dmg/*.sig
+          if-no-files-found: error
+
+  build-linux-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            ffmpeg \
+            pulseaudio-utils
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build WASM crates & UI
+        run: |
+          cargo build -p motion-core --lib --target wasm32-unknown-unknown --release
+          cargo build -p render --lib --target wasm32-unknown-unknown --release
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui build
+
+      - name: Build Linux DEB, AppImage & RPM (Tauri 2)
+        run: |
+          cd crates/app
+          pnpm dlx @tauri-apps/cli@2 build --config tauri.linux.conf.json --bundles deb appimage rpm
+
+      - name: Upload Linux installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: acuta-linux-x64-installers
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows-release, build-macos-release, build-linux-release]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $tag = $env:GITHUB_REF_NAME
-          $ver = $tag.TrimStart('v')
-          $isPrerelease = ($tag -match '-')
-          $title = if ($isPrerelease) { "Acuta $tag (Pre-release)" } else { "Acuta $tag" }
-          $assets = @(
-            (Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-            (Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*.sig" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-            (Get-ChildItem -Path "target/release/bundle/msi" -Filter "*.msi" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-            (Get-ChildItem -Path "target/release/bundle/msi" -Filter "*.sig" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-            (Resolve-Path "target/release/bundle/SHA256SUMS.txt").Path
-          ) | Where-Object { $_ }
-          if (Test-Path "docs/media/acuta-demo.mp4") {
-            $assets += (Resolve-Path "docs/media/acuta-demo.mp4").Path
-          }
-          $statusNote = if ($isPrerelease) {
-            "Pre-release build ($tag) for Windows x64."
-          } else {
-            "Windows x64 release of **Acuta**."
-          }
-          $notes = @(
-            "## Acuta $tag",
-            '',
-            $statusNote,
-            '',
-            '### Assets',
-            "- **NSIS Installer (``Acuta_${ver}_x64-setup.exe``):** Recommended per-user Windows x64 installer.",
-            "- **WiX Installer (``Acuta_${ver}_x64_en-US.msi``):** Standard Windows Installer package.",
-            '- **Checksums (`SHA256SUMS.txt`):** SHA-256 hashes for verifying installer integrity.',
-            '- **Product Demo (`acuta-demo.mp4`):** 1080p60 product demo video.',
-            '',
-            '### System Requirements',
-            '- Windows 10 (version 2004 / build 19041 or later) or Windows 11 (64-bit x64).',
-            '- Microsoft Edge WebView2 Runtime (installed automatically if absent).',
-            '- Direct3D 11/12 GPU (NVIDIA NVENC, Intel QSV, or AMD AMF recommended; CPU fallback included).',
-            '',
-            'Licensed under **GPL-3.0-only**. See `CHANGELOG.md` and `THIRD_PARTY_NOTICES.md` for details.'
-          ) -join "`n"
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag @assets --clobber
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            if ($isPrerelease) {
-              gh release edit $tag --title $title --notes $notes --prerelease
-            } else {
-              gh release edit $tag --title $title --notes $notes --prerelease=false
-            }
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            if ($isPrerelease) {
-              gh release create $tag @assets --title $title --notes $notes --prerelease
-            } else {
-              gh release create $tag @assets --title $title --notes $notes
-            }
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          ASSETS=(release-assets/*)
+          if [ -f "docs/media/acuta-demo.mp4" ]; then
+            ASSETS+=("docs/media/acuta-demo.mp4")
+          fi
+          NOTES="## Acuta ${TAG}
+
+          Cross-platform release of **Acuta** for Windows, macOS, and Linux.
+
+          ### Assets
+          - **Windows:** NSIS (\`*-setup.exe\`) and WiX (\`*.msi\`) installers.
+          - **macOS:** Apple Silicon disk image (\`*.dmg\`).
+          - **Linux:** Debian (\`*.deb\`), AppImage (\`*.AppImage\`), and RPM (\`*.rpm\`) packages.
+          - **Checksums:** \`SHA256SUMS.txt\`.
+
+          Licensed under **GPL-3.0-only**. See \`CHANGELOG.md\` and \`THIRD_PARTY_NOTICES.md\` for details."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --title "Acuta ${TAG}" --notes "$NOTES"
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --title "Acuta ${TAG}" --notes "$NOTES"
+          fi

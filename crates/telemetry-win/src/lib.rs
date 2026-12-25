@@ -1,5 +1,9 @@
 pub mod cursor;
 pub mod focus;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod ring;
 pub mod watchdog;
 #[cfg(target_os = "windows")]
@@ -30,6 +34,16 @@ pub use watchdog::{
 };
 #[cfg(target_os = "windows")]
 pub use win32::{qpc_freq, qpc_now, query_cursor_pos, CursorPosProvider, WinInputRecorder};
+#[cfg(target_os = "windows")]
+pub type PlatformInputRecorder = WinInputRecorder;
+#[cfg(target_os = "linux")]
+pub use linux::{qpc_freq, qpc_now, LinuxInputRecorder};
+#[cfg(target_os = "linux")]
+pub type PlatformInputRecorder = LinuxInputRecorder;
+#[cfg(target_os = "macos")]
+pub use macos::{qpc_freq, qpc_now, MacOsInputRecorder};
+#[cfg(target_os = "macos")]
+pub type PlatformInputRecorder = MacOsInputRecorder;
 
 use std::fmt;
 use std::io;

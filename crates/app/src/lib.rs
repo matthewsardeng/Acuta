@@ -159,6 +159,7 @@ pub fn run() {
             commands::get_first_run_guidance,
             commands::dismiss_first_run_guidance,
             commands::open_windows_mic_settings,
+            commands::open_permission_settings,
             commands::check_for_updates,
         ])
         .run(tauri::generate_context!())

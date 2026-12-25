@@ -310,6 +310,7 @@ name = "capture-win"
 version = "1.0.3"
 dependencies = [
  "serde",
+ "serde_json",
  "windows",
 ]
 
@@ -3171,6 +3172,7 @@ dependencies = [
  "capture-win",
  "encode",
  "export",
+ "libc",
  "serde",
  "serde_json",
  "tauri",
@@ -4425,6 +4427,7 @@ version = "1.0.3"
 dependencies = [
  "ciborium",
  "png",
+ "serde_json",
  "sha2",
  "telemetry-format",
  "windows",

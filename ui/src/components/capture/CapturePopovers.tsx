@@ -295,8 +295,8 @@ export function CapturePopovers(props: CapturePopoversProps) {
           emptyFallback={
             <div class="popover-empty">
               <span>
-                No active microphones detected. Check Windows Microphone privacy
-                settings.
+                No active microphones detected. Check your system microphone
+                privacy and input settings.
               </span>
               <button
                 type="button"

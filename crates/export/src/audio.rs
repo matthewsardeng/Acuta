@@ -676,6 +676,120 @@ mod windows_decode {
 #[cfg(target_os = "windows")]
 pub use windows_decode::{decode_audio_file_48k, prepare_export_audio};
 
+#[cfg(not(target_os = "windows"))]
+mod unix_decode {
+    use super::*;
+    use encode::{resolve_ffmpeg_executable, EncodeError};
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use telemetry_format::AudioProjectSettings;
+    use telemetry_format::{AudioTrackKind, RecordingManifest};
+
+    pub fn decode_audio_file_48k(path: &Path) -> Result<DecodedAudioTrack, EncodeError> {
+        let output = Command::new(resolve_ffmpeg_executable())
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                &path.to_string_lossy(),
+                "-f",
+                "f32le",
+                "-ar",
+                &EXPORT_AUDIO_SAMPLE_RATE.to_string(),
+                "-ac",
+                &EXPORT_AUDIO_CHANNELS.to_string(),
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| EncodeError::Io(format!("failed to launch ffmpeg audio decode: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(EncodeError::Ffmpeg {
+                op: "audio_decode",
+                code: output.status.code().unwrap_or(-1),
+                message: stderr.trim().to_string(),
+            });
+        }
+        let mut samples = Vec::with_capacity(output.stdout.len() / 4);
+        for chunk in output.stdout.as_chunks::<4>().0 {
+            samples.push(f32::from_le_bytes(*chunk));
+        }
+        Ok(DecodedAudioTrack {
+            sample_rate: EXPORT_AUDIO_SAMPLE_RATE,
+            channels: EXPORT_AUDIO_CHANNELS,
+            samples,
+        })
+    }
+
+    pub fn prepare_export_audio(
+        recording_dir: &Path,
+        manifest: &RecordingManifest,
+        audio_settings: &AudioProjectSettings,
+        edits: &[EditRange],
+        total_output_frames: usize,
+    ) -> Result<Option<MixedAudio>, EncodeError> {
+        if manifest.audio_tracks.is_empty() || total_output_frames == 0 || edits.is_empty() {
+            return Ok(None);
+        }
+
+        let mut inputs = Vec::new();
+        for meta in &manifest.audio_tracks {
+            let (volume, muted) = match meta.kind {
+                AudioTrackKind::System => (
+                    audio_settings.tracks.system.volume as f32,
+                    audio_settings.tracks.system.muted,
+                ),
+                AudioTrackKind::Mic => (
+                    audio_settings.tracks.mic.volume as f32,
+                    audio_settings.tracks.mic.muted,
+                ),
+            };
+            if muted || !volume.is_finite() || volume <= 0.0 {
+                continue;
+            }
+            let track_path = recording_dir.join(&meta.file);
+            if !track_path.is_file() {
+                continue;
+            }
+            let decoded = decode_audio_file_48k(&track_path)?;
+            if decoded.samples.is_empty() {
+                continue;
+            }
+            inputs.push(AudioMixTrackInput {
+                kind: meta.kind,
+                start_us: meta.start_us,
+                channels: decoded.channels,
+                samples_48k: decoded.samples,
+                volume,
+                muted: false,
+                drift_ppm: resolve_export_drift_ppm(meta),
+            });
+        }
+
+        if inputs.is_empty() {
+            return Ok(None);
+        }
+
+        let mixed = mix_audio_tracks(
+            &inputs,
+            edits,
+            total_output_frames,
+            audio_settings.tracks.mic.denoise_rnnoise,
+        );
+        if mixed.active_tracks == 0 {
+            Ok(None)
+        } else {
+            Ok(Some(mixed))
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub use unix_decode::{decode_audio_file_48k, prepare_export_audio};
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -50,8 +50,10 @@ pub struct SettingsResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FirstRunGuidance {
+    pub platform: String,
     pub mic_device_count: usize,
     pub is_elevated: bool,
+    pub screen_recording_permitted: bool,
     pub ffmpeg_ready: bool,
     pub updater_configured: bool,
     pub license_spdx: String,
@@ -242,14 +244,24 @@ pub(crate) fn build_first_run_guidance(updater_configured: bool) -> FirstRunGuid
     let mic_device_count = enumerate_audio_devices(AudioCaptureKind::Microphone)
         .map(|d| d.len())
         .unwrap_or(0);
-    #[cfg(target_os = "windows")]
     let ffmpeg_ready = encode::discover_ffmpeg_bin_dir().is_ok();
-    #[cfg(not(target_os = "windows"))]
-    let ffmpeg_ready = true;
+    #[cfg(target_os = "macos")]
+    let screen_recording_permitted = capture_win::has_screen_capture_permission();
+    #[cfg(not(target_os = "macos"))]
+    let screen_recording_permitted = true;
+    let platform = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "windows"
+    };
 
     FirstRunGuidance {
+        platform: platform.to_string(),
         mic_device_count,
         is_elevated: is_current_process_elevated(),
+        screen_recording_permitted,
         ffmpeg_ready,
         updater_configured,
         license_spdx: "GPL-3.0-only".to_string(),

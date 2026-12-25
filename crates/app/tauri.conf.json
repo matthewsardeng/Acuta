@@ -38,8 +38,8 @@
     "license": "GPL-3.0-only",
     "licenseFile": "../../LICENSE",
     "category": "Video",
-    "shortDescription": "Lightweight high-FPS Windows screen recorder and non-destructive editor with no-blur zoom",
-    "longDescription": "Acuta captures native-resolution Windows displays, windows, and regions with hardware encoding, 1 kHz cursor and focus telemetry, and non-destructive editing with lossless zoom fidelity.",
+    "shortDescription": "Lightweight high-FPS screen recorder and non-destructive editor with no-blur zoom",
+    "longDescription": "Acuta captures native-resolution displays, windows, and regions on Windows, macOS, and Linux with hardware encoding, smooth cursor telemetry, and non-destructive editing with lossless zoom fidelity.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

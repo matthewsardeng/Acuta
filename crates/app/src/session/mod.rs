@@ -27,8 +27,7 @@ use telemetry_format::{
     EnvironmentMetadata, Marker, MarkerKind, RecordingManifest, RecordingSegment, SizePxManifest,
     VideoTrackMetadata,
 };
-#[cfg(target_os = "windows")]
-use telemetry_win::{InputRecorder, InputRecorderConfig, WinInputRecorder};
+use telemetry_win::{InputRecorder, InputRecorderConfig, PlatformInputRecorder};
 use video_worker::{elapsed_us, spawn_video_worker, VideoWorkerConfig, VideoWorkerSummary};
 
 #[derive(Debug, Clone, Default)]
@@ -175,8 +174,7 @@ struct ActiveSession {
     video_thread: Option<JoinHandle<Result<VideoWorkerSummary, String>>>,
     audio: Option<DualAudioRecorder>,
     warnings: Vec<String>,
-    #[cfg(target_os = "windows")]
-    telemetry: Option<WinInputRecorder>,
+    telemetry: Option<PlatformInputRecorder>,
     manifest: RecordingManifest,
 }
 
@@ -327,11 +325,10 @@ impl RecordingManager {
             None => (None, Vec::new()),
         };
 
-        #[cfg(target_os = "windows")]
         let telemetry = {
             let mut tel_cfg = InputRecorderConfig::new(folder.join("telemetry.bin"), freq, t0_qpc);
             tel_cfg.focus.target_window_hwnd = target_window_hwnd;
-            let mut rec = WinInputRecorder::new(tel_cfg);
+            let mut rec = PlatformInputRecorder::new(tel_cfg);
             rec.start().ok().map(|()| rec)
         };
 
@@ -382,7 +379,6 @@ impl RecordingManager {
             video_thread: Some(video_thread),
             audio,
             warnings,
-            #[cfg(target_os = "windows")]
             telemetry,
             manifest,
         };
@@ -415,7 +411,6 @@ impl RecordingManager {
                 if let Some(ref audio) = session.audio {
                     audio.set_paused(pause);
                 }
-                #[cfg(target_os = "windows")]
                 if let Some(ref telemetry) = session.telemetry {
                     let _ = telemetry.emit_marker(Marker {
                         kind: if pause {
@@ -462,15 +457,12 @@ impl RecordingManager {
 
         session.stop_flag.store(true, Ordering::Release);
 
-        #[cfg(target_os = "windows")]
         let has_telemetry = if let Some(mut telemetry) = session.telemetry.take() {
             let _ = telemetry.stop();
             session.folder.join("telemetry.bin").is_file()
         } else {
             false
         };
-        #[cfg(not(target_os = "windows"))]
-        let has_telemetry = false;
 
         let video_summary = match session.video_thread.take() {
             Some(handle) => handle
