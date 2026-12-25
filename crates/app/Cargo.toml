@@ -22,7 +22,7 @@ encode = { path = "../encode" }
 export = { path = "../export" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-updater = "2"
 telemetry-format = { path = "../telemetry-format" }
 telemetry-win = { path = "../telemetry-win" }
@@ -31,7 +31,6 @@ telemetry-win = { path = "../telemetry-win" }
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tauri = { version = "2", features = ["macos-private-api"] }
 window-vibrancy = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
