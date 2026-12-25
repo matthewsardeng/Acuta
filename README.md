@@ -1,9 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/media/acuta-banner-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/media/acuta-banner-light.svg" />
-    <img src="./docs/media/acuta-banner-light.svg" width="100%" alt="Acuta: Sharp screen recording, lossless when you zoom" />
-  </picture>
+  <img src="./docs/media/acuta-banner-light.svg" width="100%" alt="Acuta: Sharp screen recording, lossless when you zoom" />
 </p>
 
 <p align="center">
