@@ -1,0 +1,229 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="400" viewBox="0 0 1600 400" role="img" aria-labelledby="acuta-banner-dark-title acuta-banner-dark-desc">
+  <title id="acuta-banner-dark-title">Acuta: Sharp screen recording, lossless when you zoom</title>
+  <desc id="acuta-banner-dark-desc">Record, zoom, clean audio, and export offline across Windows, macOS, and Linux.</desc>
+  <defs>
+    <clipPath id="frameClipDark">
+      <rect x="0.5" y="0.5" width="1599" height="399" rx="24" />
+    </clipPath>
+    <clipPath id="zoomRightClipDark">
+      <rect x="272" y="0" width="320" height="80" rx="10" />
+    </clipPath>
+    <clipPath id="zoomBoxClipDark">
+      <rect x="0" y="0" width="592" height="80" rx="10" />
+    </clipPath>
+    <radialGradient id="brandWashDark" cx="84%" cy="28%" r="48%" fx="84%" fy="28%">
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.13" />
+      <stop offset="65%" stop-color="#EF4444" stop-opacity="0.038" />
+      <stop offset="100%" stop-color="#EF4444" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="iconChassisDark" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22252E" />
+      <stop offset="60%" stop-color="#161920" />
+      <stop offset="100%" stop-color="#0E1117" />
+    </linearGradient>
+    <linearGradient id="iconRimDark" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4B5563" />
+      <stop offset="100%" stop-color="#30363D" />
+    </linearGradient>
+  </defs>
+  <style>
+    .sans {
+      font-family: system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
+    }
+    .mono {
+      font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    }
+    .wordmark {
+      font-size: 40px;
+      font-weight: 700;
+      letter-spacing: -1.3px;
+      fill: #F0F6FC;
+    }
+    .headline {
+      font-size: 42px;
+      font-weight: 700;
+      letter-spacing: -1.4px;
+      fill: #F0F6FC;
+    }
+    .subtitle {
+      font-size: 19px;
+      font-weight: 400;
+      letter-spacing: -0.2px;
+      fill: #8B949E;
+    }
+    .pillar {
+      font-size: 14px;
+      font-weight: 500;
+      fill: #8B949E;
+    }
+    .card-header {
+      font-size: 13.5px;
+      font-weight: 500;
+      fill: #8B949E;
+    }
+    .card-accent {
+      font-size: 13px;
+      font-weight: 600;
+      fill: #EF4444;
+    }
+    .zoom-tag {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.4px;
+    }
+    .zoom-code {
+      font-size: 13.5px;
+      font-weight: 500;
+    }
+    .mini-label {
+      font-size: 12.5px;
+      font-weight: 500;
+      fill: #8B949E;
+    }
+    .footer-meta {
+      font-size: 12px;
+      font-weight: 500;
+      fill: #8B949E;
+    }
+    @keyframes scanRuleDark {
+      0%, 100% { transform: translateX(0px); }
+      50% { transform: translateX(496px); }
+    }
+    .scan-bar {
+      animation: scanRuleDark 7s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .scan-bar {
+        animation: none;
+        transform: translateX(0px);
+      }
+    }
+  </style>
+
+  <g clip-path="url(#frameClipDark)">
+    <rect x="0" y="0" width="1600" height="400" fill="#0d1117" />
+    <rect x="0" y="0" width="1600" height="400" fill="url(#brandWashDark)" />
+
+    <g transform="translate(1165, -72) rotate(12) scale(1.22)" aria-hidden="true">
+      <path
+        fill="#EF4444"
+        fill-opacity="0.085"
+        d="M 168 114 H 384 Q 398 114 398 128 V 144 Q 398 158 384 158 H 168 Q 158 158 158 168 V 384 Q 158 398 144 398 H 128 Q 114 398 114 384 V 168 A 54 54 0 0 1 168 114 Z"
+      />
+      <path
+        fill="#EF4444"
+        fill-opacity="0.06"
+        fill-rule="evenodd"
+        d="M 198 190 H 380 Q 398 190 398 208 V 344 A 54 54 0 0 1 344 398 H 208 Q 190 398 190 380 V 198 Q 190 190 198 190 Z M 228 224 H 358 Q 364 224 364 230 V 344 A 20 20 0 0 1 344 364 H 230 Q 224 364 224 358 V 228 Q 224 224 228 224 Z"
+      />
+      <circle cx="294" cy="294" r="38" fill="#EF4444" fill-opacity="0.11" />
+    </g>
+
+    <rect x="0" y="0" width="14" height="400" fill="#EF4444" />
+
+    <g transform="translate(76, 54)">
+      <g transform="scale(0.109375)">
+        <rect x="24" y="24" width="464" height="464" rx="108" ry="108" fill="url(#iconChassisDark)" stroke="url(#iconRimDark)" stroke-width="6" />
+        <path
+          fill="#F0F6FC"
+          d="M 168 114 H 384 Q 398 114 398 128 V 144 Q 398 158 384 158 H 168 Q 158 158 158 168 V 384 Q 158 398 144 398 H 128 Q 114 398 114 384 V 168 A 54 54 0 0 1 168 114 Z"
+        />
+        <path
+          fill="#F0F6FC"
+          fill-rule="evenodd"
+          d="M 198 190 H 380 Q 398 190 398 208 V 344 A 54 54 0 0 1 344 398 H 208 Q 190 398 190 380 V 198 Q 190 190 198 190 Z M 228 224 H 358 Q 364 224 364 230 V 344 A 20 20 0 0 1 344 364 H 230 Q 224 364 224 358 V 228 Q 224 224 228 224 Z"
+        />
+        <circle cx="294" cy="294" r="36" fill="#EF4444" />
+      </g>
+      <text class="sans wordmark" x="74" y="42">Acuta</text>
+
+      <text class="sans headline" x="0" y="128">Sharp screen recording,</text>
+      <text class="sans headline" x="0" y="176">lossless when you zoom.</text>
+      <text class="sans subtitle" x="0" y="220">Record, zoom, clean audio, and export offline on Windows, macOS, and Linux.</text>
+
+      <line x1="0" y1="256" x2="680" y2="256" stroke="#30363D" stroke-width="1" shape-rendering="crispEdges" />
+
+      <text class="mono pillar" x="0" y="286">Windows, macOS &amp; Linux</text>
+      <line x1="214" y1="272" x2="214" y2="290" stroke="#30363D" stroke-width="1" shape-rendering="crispEdges" />
+      <text class="mono pillar" x="238" y="286">Lossless 4x zoom</text>
+      <line x1="406" y1="272" x2="406" y2="290" stroke="#30363D" stroke-width="1" shape-rendering="crispEdges" />
+      <text class="mono pillar" x="430" y="286">100% offline &#183; GPL-3.0</text>
+    </g>
+
+    <line x1="844" y1="48" x2="844" y2="352" stroke="#30363D" stroke-width="1" shape-rendering="crispEdges" />
+
+    <g transform="translate(892, 52)">
+      <rect x="0" y="0" width="644" height="296" rx="16" fill="#161B22" stroke="#30363D" stroke-width="1" />
+
+      <text class="mono card-header" x="26" y="36">capture_4k.acuta &#8594; demo-60fps.mp4</text>
+      <text class="mono card-accent" x="618" y="36" text-anchor="end">Lossless Zoom: 4x</text>
+
+      <line x1="26" y1="54" x2="618" y2="54" stroke="#30363D" stroke-width="1" shape-rendering="crispEdges" />
+      <rect class="scan-bar" x="26" y="53" width="96" height="2" rx="1" fill="#EF4444" />
+
+      <g transform="translate(26, 72)">
+        <g clip-path="url(#zoomBoxClipDark)">
+          <rect x="0" y="0" width="592" height="80" rx="10" fill="#1F242C" />
+          <g clip-path="url(#zoomRightClipDark)">
+            <rect x="272" y="0" width="320" height="80" fill="#0D1117" />
+          </g>
+          <text class="mono zoom-tag" x="18" y="26" fill="#6E7681">STRETCHED 4X</text>
+          <text class="mono zoom-code" x="18" y="56" fill="#8B949E" fill-opacity="0.46">resample(region, 4.0)</text>
+          <text class="mono zoom-code" x="19" y="57" fill="#8B949E" fill-opacity="0.24">resample(region, 4.0)</text>
+
+          <text class="mono zoom-tag" x="292" y="26" fill="#8B949E">1:1 NATIVE 4K</text>
+          <text class="mono zoom-code" x="292" y="56" fill="#F0F6FC">resample_sharp(region, 4.0)</text>
+
+          <rect x="271" y="0" width="2" height="80" fill="#EF4444" />
+          <circle cx="272" cy="40" r="8" fill="#161B22" stroke="#EF4444" stroke-width="2" />
+        </g>
+        <rect x="0.5" y="0.5" width="591" height="79" rx="10" fill="none" stroke="#30363D" stroke-width="1" />
+      </g>
+
+      <g transform="translate(26, 170)">
+        <text class="sans mini-label" x="0" y="14">Smooth mouse &amp; auto-zoom</text>
+        <path d="M4 46 L28 34 L50 52 L82 28 L112 46 L142 30 L176 48 L212 34 L242 42" fill="none" stroke="#30363D" stroke-width="1.5" stroke-dasharray="4 4" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M4 46 C48 22, 102 58, 152 34 C190 18, 222 38, 248 34" fill="none" stroke="#F0F6FC" stroke-width="2.5" stroke-linecap="round" />
+        <path d="M248 34 L248 49 L253 45 L259 45 Z" fill="#EF4444" />
+
+        <line x1="296" y1="0" x2="296" y2="56" stroke="#30363D" stroke-width="1" shape-rendering="crispEdges" />
+
+        <g transform="translate(320, 0)">
+          <text class="sans mini-label" x="0" y="14">Clean audio</text>
+          <rect x="0" y="28" width="44" height="24" rx="12" fill="#EF4444" />
+          <circle cx="32" cy="40" r="8.5" fill="#FFFFFF" />
+
+          <g transform="translate(64, 24)">
+            <rect x="0" y="12" width="4" height="8" rx="2" fill="#484F58" />
+            <rect x="10" y="8" width="4" height="16" rx="2" fill="#8B949E" />
+            <rect x="20" y="3" width="4" height="26" rx="2" fill="#F0F6FC" />
+            <rect x="30" y="6" width="4" height="20" rx="2" fill="#F0F6FC" />
+            <rect x="40" y="11" width="4" height="10" rx="2" fill="#8B949E" />
+            <rect x="50" y="13" width="4" height="6" rx="2" fill="#484F58" />
+            <rect x="60" y="9" width="4" height="14" rx="2" fill="#8B949E" />
+            <rect x="70" y="2" width="4" height="28" rx="2" fill="#F0F6FC" />
+            <rect x="80" y="5" width="4" height="22" rx="2" fill="#F0F6FC" />
+            <rect x="90" y="10" width="4" height="12" rx="2" fill="#8B949E" />
+            <rect x="100" y="13" width="4" height="6" rx="2" fill="#484F58" />
+            <rect x="110" y="7" width="4" height="18" rx="2" fill="#F0F6FC" />
+            <rect x="120" y="4" width="4" height="24" rx="2" fill="#F0F6FC" />
+            <rect x="130" y="9" width="4" height="14" rx="2" fill="#8B949E" />
+            <rect x="140" y="12" width="4" height="8" rx="2" fill="#484F58" />
+            <rect x="150" y="10" width="4" height="12" rx="2" fill="#8B949E" />
+            <rect x="160" y="5" width="4" height="22" rx="2" fill="#F0F6FC" />
+            <rect x="170" y="8" width="4" height="16" rx="2" fill="#8B949E" />
+            <rect x="180" y="12" width="4" height="8" rx="2" fill="#484F58" />
+            <rect x="190" y="14" width="4" height="4" rx="2" fill="#30363D" />
+          </g>
+        </g>
+      </g>
+
+      <line x1="26" y1="242" x2="618" y2="242" stroke="#30363D" stroke-width="1" shape-rendering="crispEdges" />
+
+      <text class="mono footer-meta" x="26" y="271">MP4 &#183; WebM &#183; GIF</text>
+      <text class="mono footer-meta" x="618" y="271" text-anchor="end">Zero watermarks | Zero cloud</text>
+    </g>
+  </g>
+
+  <rect x="0.5" y="0.5" width="1599" height="399" rx="24" fill="none" stroke="#30363D" stroke-width="1" />
+</svg>
