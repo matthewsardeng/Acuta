@@ -31,6 +31,7 @@ telemetry-win = { path = "../telemetry-win" }
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
 window-vibrancy = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]

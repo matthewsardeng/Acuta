@@ -1582,6 +1582,12 @@ unsafe fn configure_backend_options(
                 "lookahead=33:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0",
             )?;
         }
+        other => {
+            return Err(EncodeError::BackendUnavailable {
+                backend: other,
+                reason: format!("{other:?} is not supported on Windows"),
+            });
+        }
     }
     Ok(())
 }
