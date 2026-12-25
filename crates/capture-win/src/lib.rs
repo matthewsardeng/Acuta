@@ -176,5 +176,9 @@ pub fn create_capture_source(config: CaptureConfig) -> Result<WindowsCaptureSour
                 Err(err) => Err(err),
             }
         }
+        other => Err(CaptureError::BackendUnavailable {
+            backend: other,
+            reason: format!("{other} is not supported on Windows"),
+        }),
     }
 }

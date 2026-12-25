@@ -143,14 +143,14 @@ fn available_ffmpeg_encoders() -> HashSet<String> {
 pub fn enumerate_hardware_adapters() -> Vec<HardwareAdapterInfo> {
     #[cfg(target_os = "macos")]
     {
-        return vec![HardwareAdapterInfo {
+        vec![HardwareAdapterInfo {
             luid: (0, 0),
             vendor_id: 0x106B,
             device_id: 0x0001,
             vendor: GpuVendor::Apple,
             name: "Apple VideoToolbox GPU".to_string(),
             driver_version: "videotoolbox".to_string(),
-        }];
+        }]
     }
     #[cfg(target_os = "linux")]
     {
