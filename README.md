@@ -1,10 +1,22 @@
 <p align="center">
-  <img src="./docs/media/acuta-banner.png" alt="Acuta: Free Windows screen recorder and video editor with crisp zoom, smooth mouse cursor, and clean audio" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/media/acuta-banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/media/acuta-banner-light.svg" />
+    <img src="./docs/media/acuta-banner-light.svg" width="100%" alt="Acuta: Sharp screen recording, lossless when you zoom" />
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/matthewsardeng/acuta/releases/latest"><img src="https://img.shields.io/badge/Download-DC2626?style=flat&logo=github&logoColor=white" alt="Download Acuta" /></a>
+  <a href="./docs/USER_GUIDE.md"><img src="https://img.shields.io/badge/User%20Guide-161616?style=flat&logo=readthedocs&logoColor=white" alt="User Guide" /></a>
+  <a href="./docs/KEYBOARD_SHORTCUTS.md"><img src="https://img.shields.io/badge/Shortcuts-30363D?style=flat&logo=keyboard&logoColor=white" alt="Keyboard Shortcuts" /></a>
+  <a href="./docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Architecture-475569?style=flat&logo=rust&logoColor=white" alt="Architecture" /></a>
+  <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/Notices-595854?style=flat&logo=opensourceinitiative&logoColor=white" alt="Third-Party Notices" /></a>
 </p>
 
 ## Demo
 
-https://github.com/user-attachments/assets/a5270c36-52b2-42d4-8420-7858a023c697
+https://github.com/user-attachments/assets/f3b56698-538d-4edd-aa56-728ff371dac7
 
 ## What Acuta Does
 
