@@ -1,11 +1,15 @@
 use crate::app_state::AppState;
 use crate::export_manager::ExportJobPhase;
 use crate::session::RecordingPhase;
+#[cfg(target_os = "windows")]
 use capture_win::{
     enumerate_displays, get_window_display_affinity, set_window_exclude_from_capture, RectPx,
     DISPLAY_AFFINITY_EXCLUDE_FROM_CAPTURE,
 };
+#[cfg(not(target_os = "windows"))]
+use capture_win::{enumerate_displays, RectPx};
 use serde::Serialize;
+#[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
@@ -36,6 +40,7 @@ const PILL_HEIGHT_DEBUG: f64 = 104.0;
 pub enum VibrancyMode {
     Mica,
     Acrylic,
+    Vibrancy,
     None,
 }
 
@@ -46,6 +51,7 @@ pub fn clamp_capture_window_height(height: f64) -> f64 {
     height.clamp(CAPTURE_WINDOW_MIN_HEIGHT, CAPTURE_WINDOW_MAX_HEIGHT)
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn select_vibrancy<E1, E2>(
     try_mica: impl FnOnce() -> Result<(), E1>,
     try_acrylic: impl FnOnce() -> Result<(), E2>,
@@ -67,7 +73,20 @@ pub(crate) fn apply_window_vibrancy(window: &WebviewWindow) -> VibrancyMode {
     )
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub(crate) fn apply_window_vibrancy(window: &WebviewWindow) -> VibrancyMode {
+    match window_vibrancy::apply_vibrancy(
+        window,
+        window_vibrancy::NSVisualEffectMaterial::HudWindow,
+        None,
+        None,
+    ) {
+        Ok(()) => VibrancyMode::Vibrancy,
+        Err(_) => VibrancyMode::None,
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(crate) fn apply_window_vibrancy(_window: &WebviewWindow) -> VibrancyMode {
     VibrancyMode::None
 }
@@ -88,21 +107,47 @@ pub(crate) fn apply_capture_exclusion(window: &WebviewWindow) -> Result<(), Stri
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub(crate) fn apply_capture_exclusion(window: &WebviewWindow) -> Result<(), String> {
+    if let Ok(ns_window) = window.ns_window() {
+        #[link(name = "objc")]
+        extern "C" {
+            fn sel_registerName(name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+            fn objc_msgSend(
+                receiver: *mut std::ffi::c_void,
+                sel: *mut std::ffi::c_void,
+                arg: usize,
+            );
+        }
+        if !ns_window.is_null() {
+            unsafe {
+                let sel = sel_registerName(c"setSharingType:".as_ptr());
+                objc_msgSend(ns_window, sel, 0);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(crate) fn apply_capture_exclusion(_window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
 static DRAG_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+#[cfg(target_os = "windows")]
 struct DragActiveGuard;
 
+#[cfg(target_os = "windows")]
 impl Drop for DragActiveGuard {
     fn drop(&mut self) {
         DRAG_ACTIVE.store(false, Ordering::Release);
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub fn compute_drag_window_position(
     cursor_x: i32,
     cursor_y: i32,

@@ -1,3 +1,4 @@
+#[cfg(target_os = "windows")]
 use capture_win::{
     enumerate_displays, get_window_display_affinity, set_window_exclude_from_capture,
     DISPLAY_AFFINITY_EXCLUDE_FROM_CAPTURE,

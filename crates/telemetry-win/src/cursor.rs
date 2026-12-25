@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use telemetry_format::{CursorShapeDef, SystemCursorKind};
 
+#[cfg(target_os = "windows")]
 const MAX_CURSOR_DIM: u32 = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

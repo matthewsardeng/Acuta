@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "targets": ["dmg", "app"],
+    "icon": ["icons/icon.icns"],
+    "resources": {
+      "../../LICENSE": "licenses/LICENSE-GPL-3.0.txt",
+      "../../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
+      "../../SOURCE_OFFER.txt": "licenses/SOURCE_OFFER.txt"
+    },
+    "macOS": {
+      "infoPlist": "Info.plist",
+      "minimumSystemVersion": "13.0"
+    }
+  }
+}

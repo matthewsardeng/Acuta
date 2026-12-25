@@ -178,7 +178,17 @@ export function keyboardEventToHotkey(ev: {
     mods.push("Shift");
   }
   if (ev.metaKey) {
-    mods.push("Win");
+    const plat =
+      typeof navigator !== "undefined"
+        ? `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`.toLowerCase()
+        : "";
+    if (plat.includes("mac")) {
+      mods.push("Cmd");
+    } else if (plat.includes("linux")) {
+      mods.push("Super");
+    } else {
+      mods.push("Win");
+    }
   }
   if (mods.length === 0) {
     return null;

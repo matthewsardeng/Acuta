@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod clock;
 pub mod display;
 pub mod dpi;
 #[cfg(target_os = "windows")]
@@ -7,6 +8,10 @@ pub mod dxgi;
 pub mod gdi_window;
 #[cfg(target_os = "windows")]
 pub mod gpu;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod source;
 #[cfg(target_os = "windows")]
 pub mod wasapi;
@@ -45,12 +50,23 @@ pub use window::{
     DISPLAY_AFFINITY_NONE, MIN_CAPTURABLE_WINDOW_PX,
 };
 
+#[cfg(not(target_os = "windows"))]
+pub use clock::{qpc_freq, qpc_now, windows_build_number, CapturedFrame};
 #[cfg(target_os = "windows")]
 pub use dxgi::DxgiDuplicationCaptureSource;
 #[cfg(target_os = "windows")]
 pub use gdi_window::GdiWindowCaptureSource;
 #[cfg(target_os = "windows")]
 pub use gpu::{qpc_freq, qpc_now, windows_build_number, CapturedFrame, GpuCropper};
+#[cfg(target_os = "linux")]
+pub use linux::{
+    create_capture_source, enumerate_audio_devices, LinuxAudioSource, LinuxCaptureSource,
+};
+#[cfg(target_os = "macos")]
+pub use macos::{
+    create_capture_source, enumerate_audio_devices, has_screen_capture_permission,
+    request_screen_capture_permission, MacOsAudioSource, MacOsCaptureSource,
+};
 #[cfg(target_os = "windows")]
 pub use wasapi::{ensure_com_mta, enumerate_audio_devices, WasapiAudioSource};
 #[cfg(target_os = "windows")]
@@ -160,5 +176,9 @@ pub fn create_capture_source(config: CaptureConfig) -> Result<WindowsCaptureSour
                 Err(err) => Err(err),
             }
         }
+        other => Err(CaptureError::BackendUnavailable {
+            backend: other,
+            reason: format!("{other} is not supported on Windows"),
+        }),
     }
 }

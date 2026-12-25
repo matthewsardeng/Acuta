@@ -1,14 +1,16 @@
 use crate::audio_encoder::AudioEncoder;
 use crate::encoder::EncodeError;
 use capture_win::{AudioCaptureKind, AudioCaptureSource, AudioSyncAnchor};
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use telemetry_format::{
-    AudioDriftDiagnostics, AudioTrackKind, AudioTrackMetadata, RecordingManifest,
-};
+#[cfg(target_os = "windows")]
+use telemetry_format::RecordingManifest;
+use telemetry_format::{AudioDriftDiagnostics, AudioTrackKind, AudioTrackMetadata};
 
 fn to_manifest_kind(kind: AudioCaptureKind) -> AudioTrackKind {
     match kind {

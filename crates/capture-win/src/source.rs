@@ -33,6 +33,11 @@ pub enum ResolvedBackend {
     Wgc,
     DxgiDesktopDuplication,
     GdiPrintWindow,
+    ScreenCaptureKit,
+    AvFoundation,
+    WaylandPipeWire,
+    X11Grab,
+    GrimWlroots,
 }
 
 impl fmt::Display for ResolvedBackend {
@@ -41,6 +46,11 @@ impl fmt::Display for ResolvedBackend {
             Self::Wgc => write!(f, "WGC"),
             Self::DxgiDesktopDuplication => write!(f, "DXGI Desktop Duplication"),
             Self::GdiPrintWindow => write!(f, "GDI PrintWindow"),
+            Self::ScreenCaptureKit => write!(f, "ScreenCaptureKit"),
+            Self::AvFoundation => write!(f, "AVFoundation"),
+            Self::WaylandPipeWire => write!(f, "Wayland PipeWire"),
+            Self::X11Grab => write!(f, "X11Grab"),
+            Self::GrimWlroots => write!(f, "Wayland grim"),
         }
     }
 }

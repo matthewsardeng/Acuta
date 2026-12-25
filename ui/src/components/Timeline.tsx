@@ -956,7 +956,7 @@ export function Timeline(props: TimelineProps) {
         ref={scrollRef}
         class="timeline-viewport"
         onWheel={(e) => {
-          if (e.ctrlKey || e.altKey) {
+          if (e.ctrlKey || e.metaKey || e.altKey) {
             e.preventDefault();
             adjustTimelineZoom(e.deltaY < 0 ? 1.25 : 0.8);
           }

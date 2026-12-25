@@ -1,14 +1,23 @@
 use crate::audio::{prepare_export_audio, MixedAudio, EXPORT_AUDIO_SAMPLE_RATE};
+#[cfg(target_os = "windows")]
 use crate::d3d_interop::{
     D3d11ToD3d12Nv12InputBridge, D3d12OutputProducer, D3d12ToD3d11OutputBridge,
 };
-use crate::decoder::{DecodedFrameItem, FfmpegVideoDecoder, SharedDecodeCtx};
+#[cfg(target_os = "windows")]
+use crate::decoder::SharedDecodeCtx;
+use crate::decoder::{DecodedFrameItem, FfmpegVideoDecoder};
 use crate::gif::{run_gif_encoder, GifEncodeConfig, GifEncodeResult, GifFrameSchedule};
 use crate::presets::{
     clamp_gif_dimensions, ExportPresetId, GifFps, DEFAULT_GIF_MAX_WIDTH, DEFAULT_GIF_QUALITY,
 };
 use crate::renderer::{NativeExportRenderer, RenderedFrame, RING_DEPTH};
 use crate::schedule::{CfrExportSchedule, SourceFrameSelector};
+#[cfg(not(target_os = "windows"))]
+use encode::{
+    AudioMuxConfig, ContainerFormat, EncodeConfig, EncodeError, EncodeStats, EncoderBackend,
+    FfmpegVideoEncoder, QualityMode,
+};
+#[cfg(target_os = "windows")]
 use encode::{
     AudioMuxConfig, ContainerFormat, EncodeConfig, EncodeError, EncodeStats, EncoderBackend,
     FfmpegVideoEncoder, QualityMode, VideoEncoder,
@@ -388,6 +397,7 @@ where
         offset_y_px: req.project.frame.shadow.offset_y as f32,
     };
 
+    #[cfg(target_os = "windows")]
     let (decode_shared_producer, mut decode_shared_consumer) =
         if !req.force_cpu_hop && decoder.using_d3d11va() && renderer.supports_nv12() {
             if let Some((d3d11_dev, d3d11_ctx)) = decoder.d3d11_device() {
@@ -409,6 +419,8 @@ where
         } else {
             (None, None)
         };
+    #[cfg(not(target_os = "windows"))]
+    let (decode_shared_producer, decode_shared_consumer): (Option<()>, Option<()>) = (None, None);
     let used_zero_copy_decode_interop =
         decode_shared_producer.is_some() && decode_shared_consumer.is_some();
 
@@ -424,10 +436,14 @@ where
     let decode_stop = Arc::new(AtomicBool::new(false));
     let decode_stop_worker = Arc::clone(&decode_stop);
     let decode_stop_us = schedule.max_source_time_us().saturating_add(1_000_000);
+    #[cfg(target_os = "windows")]
     let decode_return_tx = decode_free_tx.clone();
     let decode_handle = thread::spawn(move || -> u64 {
         let mut dec = decoder;
+        #[cfg(target_os = "windows")]
         let mut producer = decode_shared_producer;
+        #[cfg(not(target_os = "windows"))]
+        let producer: Option<()> = decode_shared_producer;
         let mut spare_slot: Option<(usize, u64)> = None;
         let mut decoded_count = 0u64;
         loop {
@@ -451,6 +467,7 @@ where
                     break;
                 }
             }
+            #[cfg(target_os = "windows")]
             let next_res = if let Some(ref mut prod) = producer {
                 dec.next_frame_or_shared(Some(SharedDecodeCtx {
                     producer: prod,
@@ -459,6 +476,11 @@ where
                 }))
             } else {
                 dec.next_frame_or_shared(None)
+            };
+            #[cfg(not(target_os = "windows"))]
+            let next_res = {
+                let _ = &spare_slot;
+                dec.next_frame().map(|opt| opt.map(DecodedFrameItem::Cpu))
             };
             match next_res {
                 Ok(Some(item)) => {
@@ -488,6 +510,7 @@ where
     }
     enum EncodeJobItem {
         Cpu(RenderedFrame),
+        #[cfg(target_os = "windows")]
         Shared {
             slot: usize,
             frame_idx: u64,
@@ -499,7 +522,10 @@ where
     let (encode_free_tx, encode_free_rx) = mpsc::sync_channel::<(usize, u64)>(RING_DEPTH);
     let encode_cancel = req.cancel.clone();
 
+    #[cfg(target_os = "windows")]
     let mut output_producer: Option<D3d12OutputProducer> = None;
+    #[cfg(not(target_os = "windows"))]
+    let output_producer: Option<()> = None;
     let encode_handle = if let Some(gfps) = gif_fps {
         let gif_cfg = GifEncodeConfig {
             width: out_w,
@@ -513,7 +539,15 @@ where
         thread::spawn(move || -> Result<EncodeOutcome, ExportError> {
             let forwarder = thread::spawn(move || {
                 while let Ok(item) = encode_rx.recv() {
+                    #[cfg(target_os = "windows")]
                     if let EncodeJobItem::Cpu(frame) = item {
+                        if gif_tx.send(frame).is_err() {
+                            break;
+                        }
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let EncodeJobItem::Cpu(frame) = item;
                         if gif_tx.send(frame).is_err() {
                             break;
                         }
@@ -552,6 +586,7 @@ where
         }
 
         let encoder = FfmpegVideoEncoder::open(enc_cfg, None)?;
+        #[cfg(target_os = "windows")]
         let mut output_consumer = if !req.force_cpu_hop
             && encoder.is_zero_copy_d3d11()
             && encoder.adapter_luid() == renderer.adapter_luid()
@@ -576,6 +611,7 @@ where
             None
         };
 
+        #[cfg(target_os = "windows")]
         let encode_return_tx = encode_free_tx.clone();
         thread::spawn(move || -> Result<EncodeOutcome, ExportError> {
             let mut encoder = encoder;
@@ -592,6 +628,7 @@ where
                         encoder.encode_bgra_bytes(&frame.bgra, frame.row_pitch, frame.frame_idx)?;
                         frame.frame_idx
                     }
+                    #[cfg(target_os = "windows")]
                     EncodeJobItem::Shared {
                         slot,
                         frame_idx,
@@ -653,6 +690,8 @@ where
     let mut frames_sent_to_encode = 0u64;
     let mut render_err: Option<ExportError> = None;
     let mut saw_shared_decode_frame = false;
+    #[cfg(not(target_os = "windows"))]
+    let _ = &mut saw_shared_decode_frame;
 
     for frame_idx in 0..total_frames {
         if is_cancelled() {
@@ -689,6 +728,7 @@ where
                         break;
                     }
                 }
+                #[cfg(target_os = "windows")]
                 DecodedFrameItem::SharedNv12 { token, .. } => {
                     let Some(ref mut cons) = decode_shared_consumer else {
                         render_err = Some(ExportError::Render(
@@ -768,6 +808,13 @@ where
             rcas_sharpness: req.rcas_sharpness,
         });
 
+        #[cfg(target_os = "windows")]
+        let submit_shared = output_producer.is_some();
+        #[cfg(not(target_os = "windows"))]
+        let submit_shared = false;
+        let _ = &encode_free_rx;
+
+        #[cfg(target_os = "windows")]
         if let Some(ref mut prod) = output_producer {
             let Ok((slot, prev_encode_val)) = encode_free_rx.recv() else {
                 break;
@@ -798,7 +845,8 @@ where
                     break;
                 }
             }
-        } else {
+        }
+        if !submit_shared {
             match renderer.submit_frame(frame_idx, &uniforms, vector_bucket, bitmap_key.as_deref())
             {
                 Ok(Some(ready_frame)) => {
@@ -857,8 +905,11 @@ where
     let source_frames_decoded = decode_handle.join().unwrap_or(0);
 
     renderer.wait_idle();
-    drop(output_producer);
-    drop(decode_shared_consumer);
+    #[cfg(target_os = "windows")]
+    {
+        drop(output_producer);
+        drop(decode_shared_consumer);
+    }
     drop(renderer);
 
     if let Some(err) = render_err {

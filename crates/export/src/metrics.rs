@@ -192,7 +192,6 @@ pub fn bgra_to_rgba_tight(bgra: &[u8], row_pitch: u32, width: u32, height: u32) 
     out
 }
 
-#[cfg(target_os = "windows")]
 pub fn decoded_source_frame_to_rgba(frame: &crate::decoder::DecodedSourceFrame) -> Vec<u8> {
     let w = frame.width as usize;
     let h = frame.height as usize;

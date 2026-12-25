@@ -1,8 +1,7 @@
 use crate::validate_reveal_folder_path;
-use export::{clamp_gif_dimensions, ExportPresetId, GifFps, DEFAULT_GIF_MAX_WIDTH};
-#[cfg(target_os = "windows")]
 use export::{
-    export_project, ExportError, ExportProgress, ExportRequest, ExportStats, UpscaleMode,
+    clamp_gif_dimensions, export_project, ExportError, ExportPresetId, ExportProgress,
+    ExportRequest, ExportStats, GifFps, UpscaleMode, DEFAULT_GIF_MAX_WIDTH,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -311,7 +310,6 @@ impl ExportManager {
         Ok(snapshot)
     }
 
-    #[cfg(target_os = "windows")]
     pub fn start<F>(
         self: &Arc<Self>,
         req: StartExportRequest,
@@ -326,20 +324,6 @@ impl ExportManager {
         })
     }
 
-    #[cfg(not(target_os = "windows"))]
-    pub fn start<F>(
-        self: &Arc<Self>,
-        _req: StartExportRequest,
-        _recordings_root: &Path,
-        _on_update: F,
-    ) -> Result<ExportJobStatus, String>
-    where
-        F: Fn(ExportJobStatus) + Send + Sync + 'static,
-    {
-        Err("native export is currently supported on Windows only".to_string())
-    }
-
-    #[cfg(target_os = "windows")]
     pub(crate) fn start_with_runner<F, R>(
         self: &Arc<Self>,
         req: StartExportRequest,
@@ -545,6 +529,7 @@ impl ExportManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "windows")]
     use std::sync::mpsc;
 
     fn make_temp_recording_root(tag: &str) -> (PathBuf, PathBuf) {

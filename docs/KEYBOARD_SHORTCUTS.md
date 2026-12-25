@@ -8,14 +8,15 @@ You can control almost everything in Acuta from your keyboard.
 
 | Shortcut | What It Does |
 |---|---|
-| `Ctrl+Shift+R` | Start or stop recording from anywhere in Windows (customizable in Settings) |
-| `Ctrl+Shift+D` | Show or hide the live stats bar while recording |
+| `Ctrl+Shift+R` (`Cmd+Shift+R` on macOS) | Start or stop recording (customizable in Settings) |
+| `Ctrl+Shift+P` (`Cmd+Shift+P` on macOS) | Pause or resume recording |
+| `Ctrl+Shift+D` (`Cmd+Shift+D` on macOS) | Show or hide the live stats bar while recording |
 | `Tab` / `Shift+Tab` | Move between buttons on the Capture Bar |
 | `Enter` / `Space` | Click the focused button or open a dropdown menu |
 | `Up` / `Down` arrows | Move through items in an open dropdown menu |
 | `Escape` | Close an open menu |
 
-> **Tip:** When setting a custom recording shortcut in Settings, use at least one modifier key (`Ctrl`, `Alt`, `Shift`, or `Win`) plus a letter, number, function key, or `Space` so it never interferes with normal typing.
+> **Tip:** When setting a custom recording shortcut in Settings, use at least one modifier key (`Ctrl`, `Alt`, `Shift`, `Cmd`, `Super`, or `Win`) plus a letter, number, function key, or `Space` so it never interferes with normal typing.
 
 ---
 
@@ -36,10 +37,10 @@ You can control almost everything in Acuta from your keyboard.
 
 | Shortcut | What It Does |
 |---|---|
-| `Ctrl+Z` | Undo |
-| `Ctrl+Y` or `Ctrl+Shift+Z` | Redo |
-| `Ctrl+S` | Save project right now (Acuta also autosaves automatically) |
-| `Ctrl+E` | Open the Export window |
+| `Ctrl+Z` (`Cmd+Z`) | Undo |
+| `Ctrl+Y` or `Ctrl+Shift+Z` (`Cmd+Shift+Z`) | Redo |
+| `Ctrl+S` (`Cmd+S`) | Save project right now (Acuta also autosaves automatically) |
+| `Ctrl+E` (`Cmd+E`) | Open the Export window |
 
 ---
 

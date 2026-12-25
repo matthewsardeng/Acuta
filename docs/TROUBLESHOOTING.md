@@ -1,6 +1,6 @@
 # Acuta Troubleshooting & Common Questions
 
-Quick, plain-English answers for the most common Windows recording issues.
+Quick, plain-English answers for common Windows, macOS, and Linux recording issues.
 
 ---
 
@@ -39,7 +39,9 @@ Quick, plain-English answers for the most common Windows recording issues.
 
 **How to fix it:**
 1. Click the small down-arrow next to the **Microphone** icon on the Capture Bar and make sure the right microphone is selected (and not muted).
-2. Open **Windows Settings > Privacy & security > Microphone** (or click **Mic Settings** in Acuta's setup banner) and turn on **Microphone access** and **Let desktop apps access your microphone**.
+2. **Windows:** Open **Settings > Privacy & security > Microphone** (or click **Mic Settings** in Acuta's setup banner) and turn on **Microphone access** and **Let desktop apps access your microphone**.
+   **macOS:** Open **System Settings > Privacy & Security > Microphone** (and **Screen Recording** for screen capture) and enable **Acuta**.
+   **Linux:** Confirm your PipeWire or PulseAudio input is unmuted (`pactl list short sources`).
 3. If another audio app (like a DAW or voice chat app) has locked your microphone in "exclusive mode", open Windows **Sound Settings > More sound settings > Recording > Properties > Advanced** and uncheck **Allow applications to take exclusive control of this device**.
 
 ---
@@ -51,7 +53,7 @@ Quick, plain-English answers for the most common Windows recording issues.
 **How to fix it:**
 - Click the **Cap to N Hz** suggestion on the Capture Bar warning, or click the **FPS** button and pick `60 Hz` or `120 Hz`.
 - Press `Ctrl+Shift+D` while recording to check if any frames are being dropped.
-- If you recently updated your graphics drivers and want Acuta to re-test your GPU, delete `%LOCALAPPDATA%\Acuta\encoder_profile.json` and restart Acuta.
+- If you recently updated your graphics drivers and want Acuta to re-test your GPU, delete `%LOCALAPPDATA%\Acuta\encoder_profile.json` (Windows), `~/Library/Caches/Acuta/encoder_profile.json` (macOS), or `~/.cache/acuta/encoder_profile.json` (Linux) and restart Acuta.
 
 ---
 

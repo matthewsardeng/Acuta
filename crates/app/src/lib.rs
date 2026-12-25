@@ -159,6 +159,7 @@ pub fn run() {
             commands::get_first_run_guidance,
             commands::dismiss_first_run_guidance,
             commands::open_windows_mic_settings,
+            commands::open_permission_settings,
             commands::check_for_updates,
         ])
         .run(tauri::generate_context!())
@@ -210,6 +211,26 @@ mod tests {
             .and_then(|v| v.as_object())
             .expect("bundle.resources object");
         for required_dst in [
+            "licenses/LICENSE-GPL-3.0.txt",
+            "licenses/THIRD_PARTY_NOTICES.md",
+            "licenses/SOURCE_OFFER.txt",
+        ] {
+            assert!(
+                resources.values().any(|v| v.as_str() == Some(required_dst)),
+                "missing bundled resource destination: {required_dst}"
+            );
+        }
+
+        let win_cfg: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tauri.windows.conf.json"
+        )))
+        .expect("valid tauri.windows.conf.json");
+        let win_resources = win_cfg
+            .pointer("/bundle/resources")
+            .and_then(|v| v.as_object())
+            .expect("windows bundle.resources object");
+        for required_dst in [
             "ffmpeg/bin/avcodec-62.dll",
             "ffmpeg/bin/avformat-62.dll",
             "ffmpeg/bin/avutil-60.dll",
@@ -225,8 +246,10 @@ mod tests {
             "licenses/FFMPEG-README.txt",
         ] {
             assert!(
-                resources.values().any(|v| v.as_str() == Some(required_dst)),
-                "missing bundled resource destination: {required_dst}"
+                win_resources
+                    .values()
+                    .any(|v| v.as_str() == Some(required_dst)),
+                "missing windows bundled resource destination: {required_dst}"
             );
         }
 

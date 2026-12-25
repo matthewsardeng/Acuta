@@ -45,10 +45,22 @@ export function CaptureNotices(props: CaptureNoticesProps) {
               <span>
                 {guide().mic_device_count > 0
                   ? `Microphone ready (${guide().mic_device_count} detected).`
-                  : "No microphone detected - check Windows Microphone privacy."}{" "}
-                {guide().is_elevated
-                  ? "Running as Administrator (elevated apps supported)."
-                  : "Elevated apps require Run as Administrator for input capture."}{" "}
+                  : guide().platform === "macos"
+                    ? "No microphone detected - check macOS System Settings -> Microphone."
+                    : guide().platform === "linux"
+                      ? "No microphone detected - check PipeWire/PulseAudio input settings."
+                      : "No microphone detected - check Windows Microphone privacy."}{" "}
+                {guide().platform === "macos"
+                  ? guide().screen_recording_permitted === false
+                    ? "Screen Recording permission required in System Settings."
+                    : "Screen Recording permission ready."
+                  : guide().platform === "linux"
+                    ? guide().ffmpeg_ready
+                      ? "FFmpeg ready for local capture and export."
+                      : "FFmpeg not found - install ffmpeg to record and export."
+                    : guide().is_elevated
+                      ? "Running as Administrator (elevated apps supported)."
+                      : "Elevated apps require Run as Administrator for input capture."}{" "}
                 Local-only &middot; {guide().license_spdx}.
               </span>
               <div class="notice-row__actions">

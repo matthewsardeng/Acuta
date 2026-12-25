@@ -5,6 +5,9 @@ use capture_win::{
     create_capture_source, qpc_delta_to_us, qpc_freq, qpc_now, CaptureConfig, CaptureError,
     CaptureSource, CapturedFrameView,
 };
+#[cfg(not(target_os = "windows"))]
+use encode::{EncodeConfig, EncodeStats, FfmpegVideoEncoder, QualityMode};
+#[cfg(target_os = "windows")]
 use encode::{EncodeConfig, EncodeStats, FfmpegVideoEncoder, QualityMode, VideoEncoder};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,7 +120,16 @@ pub(super) fn spawn_video_worker(
             };
             enc_cfg.adapter_luid = cfg.adapter_luid;
 
-            let capture_device = source.d3d11_device_and_context();
+            let capture_device = {
+                #[cfg(target_os = "windows")]
+                {
+                    source.d3d11_device_and_context()
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    None
+                }
+            };
             let mut encoder = match FfmpegVideoEncoder::open(enc_cfg, capture_device) {
                 Ok(enc) => enc,
                 Err(err) => {
@@ -167,7 +179,15 @@ pub(super) fn spawn_video_worker(
                         }
                         let meta = frame.metadata();
                         let enc_start = Instant::now();
-                        if let Err(err) = encoder.encode_frame(frame.texture(), meta.timestamp_us) {
+                        #[cfg(target_os = "windows")]
+                        let enc_res = encoder.encode_frame(frame.texture(), meta.timestamp_us);
+                        #[cfg(not(target_os = "windows"))]
+                        let enc_res = encoder.encode_bgra_bytes(
+                            frame.bgra_bytes(),
+                            frame.row_pitch(),
+                            meta.timestamp_us,
+                        );
+                        if let Err(err) = enc_res {
                             if let Ok(mut d) = cfg.diagnostics.lock() {
                                 d.record_encoder_drop(
                                     meta.timestamp_us,

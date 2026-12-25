@@ -485,9 +485,28 @@ pub(crate) fn reveal_export_output(
         cmd.spawn()
             .map_err(|e| format!("failed to launch Explorer: {e}"))?;
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = valid;
+        let mut cmd = std::process::Command::new("open");
+        if valid.is_file() {
+            cmd.arg("-R").arg(&valid);
+        } else {
+            cmd.arg(&valid);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("failed to launch Finder: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let target = if valid.is_file() {
+            valid.parent().unwrap_or(&valid)
+        } else {
+            valid.as_path()
+        };
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("failed to open file manager: {e}"))?;
     }
     Ok(())
 }
@@ -506,9 +525,19 @@ pub(crate) fn reveal_recording_folder(
             .spawn()
             .map_err(|e| format!("failed to launch Explorer: {e}"))?;
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = valid;
+        std::process::Command::new("open")
+            .arg(&valid)
+            .spawn()
+            .map_err(|e| format!("failed to launch Finder: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&valid)
+            .spawn()
+            .map_err(|e| format!("failed to open file manager: {e}"))?;
     }
     Ok(())
 }
@@ -529,12 +558,45 @@ pub(crate) fn dismiss_first_run_guidance(
 
 #[tauri::command]
 pub(crate) fn open_windows_mic_settings() -> Result<(), String> {
+    open_permission_settings("microphone".to_string())
+}
+
+#[tauri::command]
+pub(crate) fn open_permission_settings(kind: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        let _ = kind;
         std::process::Command::new("explorer.exe")
             .arg("ms-settings:privacy-microphone")
             .spawn()
             .map_err(|e| format!("failed to open Windows Microphone settings: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let url = match kind.as_str() {
+            "screen" | "screen_recording" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            "accessibility" | "input" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            _ => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        };
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("failed to open macOS System Settings: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = kind;
+        let launched = std::process::Command::new("gnome-control-center")
+            .arg("sound")
+            .spawn()
+            .or_else(|_| std::process::Command::new("pavucontrol").spawn());
+        if let Err(e) = launched {
+            return Err(format!("could not open system audio settings: {e}"));
+        }
     }
     Ok(())
 }

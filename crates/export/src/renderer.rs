@@ -1,3 +1,4 @@
+#[cfg(target_os = "windows")]
 use crate::d3d_interop::{D3d12Nv12Consumer, D3d12OutputProducer};
 use crate::decoder::{DecodedSourceFrame, SourceChroma};
 use render::cursor_atlas::{rasterize_cursor_atlas, VectorCursorAtlas, VectorCursorKind};
@@ -181,12 +182,15 @@ impl NativeExportRenderer {
         }))
         .map_err(|e| format!("wgpu request_device failed: {e}"))?;
 
+        #[cfg(target_os = "windows")]
         let adapter_luid = unsafe {
             device.as_hal::<wgpu::hal::api::Dx12>().map(|hal_dev| {
                 let luid = hal_dev.raw_device().GetAdapterLuid();
                 (luid.HighPart, luid.LowPart)
             })
         };
+        #[cfg(not(target_os = "windows"))]
+        let adapter_luid: Option<(i32, u32)> = None;
 
         let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("export_linear_sampler"),
@@ -548,14 +552,17 @@ impl NativeExportRenderer {
         self.supports_nv12
     }
 
+    #[cfg(target_os = "windows")]
     pub(crate) fn device(&self) -> &wgpu::Device {
         &self.device
     }
 
+    #[cfg(target_os = "windows")]
     pub(crate) fn pass0_pipe(&self) -> &wgpu::RenderPipeline {
         &self.pass0_pipe
     }
 
+    #[cfg(target_os = "windows")]
     pub(crate) fn linear_sampler(&self) -> &wgpu::Sampler {
         &self.linear_sampler
     }
@@ -624,6 +631,7 @@ impl NativeExportRenderer {
         Ok(())
     }
 
+    #[cfg(target_os = "windows")]
     pub(crate) fn upload_shared_nv12_slot(
         &mut self,
         consumer: &mut D3d12Nv12Consumer,
@@ -920,6 +928,7 @@ impl NativeExportRenderer {
         Ok(ready)
     }
 
+    #[cfg(target_os = "windows")]
     pub(crate) fn submit_frame_shared(
         &mut self,
         producer: &mut D3d12OutputProducer,
