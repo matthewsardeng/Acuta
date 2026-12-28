@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./docs/media/acuta-banner-light.svg" width="100%" alt="Acuta: Sharp screen recording, lossless when you zoom" />
+  <img src="./docs/media/acuta-banner.png" width="100%" alt="Acuta: Sharp screen recording, lossless when you zoom" />
 </p>
 
 <p align="center">
