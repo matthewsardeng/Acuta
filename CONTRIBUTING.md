@@ -11,7 +11,7 @@ Acuta is distributed under the GNU General Public License, Version 3 (`GPL-3.0-o
 
 Run the following checks prior to committing:
 
-```powershell
+```bash
 pnpm --dir ui typecheck
 pnpm --dir ui lint
 pnpm --dir ui test

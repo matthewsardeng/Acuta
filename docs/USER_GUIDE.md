@@ -1,6 +1,6 @@
 # Acuta User Guide
 
-This guide walks you through installing, recording, editing, and exporting videos with **Acuta** on Windows.
+This guide walks you through installing, recording, editing, and exporting videos with **Acuta** on Windows, macOS, and Linux.
 
 - Want keyboard shortcuts? See [Keyboard Shortcuts](./KEYBOARD_SHORTCUTS.md).
 - Running into an issue? See [Troubleshooting](./TROUBLESHOOTING.md).
@@ -9,26 +9,26 @@ This guide walks you through installing, recording, editing, and exporting video
 
 ## 1. Installing & Updating Acuta
 
-Download the latest Windows installer from [GitHub Releases](https://github.com/matthewsardeng/acuta/releases/latest):
+Download the latest release for your operating system from [GitHub Releases](https://github.com/matthewsardeng/acuta/releases/latest):
 
-- **`.exe` installer (recommended):** Quick install for your Windows user account.
-- **`.msi` installer:** Standard Windows installer package.
-
-Both installers include everything Acuta needs to run (including FFmpeg and the Microsoft WebView2 runtime if your PC does not have it yet).
+- **Windows (x64):** **`.exe` installer (recommended)** for a quick per-user install, or **`.msi` installer** for standard Windows Installer deployment. Both bundle FFmpeg and install the Microsoft WebView2 runtime if your PC does not have it yet.
+- **macOS (Apple Silicon):** **`.dmg` disk image**. Drag **Acuta** to Applications, install FFmpeg (`brew install ffmpeg`), and grant **Screen Recording** and **Microphone** permissions in System Settings.
+- **Linux (x64):** **`.deb`** (Debian/Ubuntu), **`.rpm`** (Fedora/openSUSE), or portable **`.AppImage`**. Install `ffmpeg` and `pulseaudio-utils` (declared as package dependencies on `.deb` and `.rpm`). Wayland capture also uses `grim`.
 
 ### First-Time Setup
 
 The first time you open Acuta, a short setup banner appears below the floating bar:
 
-- **Microphone access:** Shows how many microphones Windows sees and gives you a quick **Mic Settings** button if you need to turn on microphone permissions in Windows.
-- **Admin apps:** Lets you know that if you want Acuta to track mouse clicks inside Administrator apps (like Task Manager), you should run Acuta as Administrator.
-- **Privacy:** Confirms that Acuta works completely offline on your PC.
+- **Windows:** Shows how many microphones are detected (with a quick **Mic Settings** button) and notes that tracking mouse clicks inside Administrator apps requires running Acuta as Administrator.
+- **macOS:** Shows microphone status and whether **Screen Recording** permission is granted in System Settings.
+- **Linux:** Shows microphone status (PipeWire/PulseAudio) and whether `ffmpeg` is available for local capture and export.
+- **Privacy:** Confirms that Acuta works completely offline on your computer.
 
 Click **Got it** to dismiss the banner.
 
 ### Checking for Updates
 
-Right-click the Acuta icon in your Windows taskbar tray (bottom-right corner) and click **Check for Updates...**.
+Right-click the Acuta icon in your system tray (Windows/Linux) or menu bar (macOS) and click **Check for Updates...**.
 
 ---
 
@@ -61,18 +61,18 @@ Your microphone and computer sound are saved as separate tracks, so you can adju
 - **Settings gear (`⚙`):** Opens a small menu where you can change:
   - **Countdown:** `0s`, `3s`, or `5s` before recording starts.
   - **Quality:** **Standard** (fast, small files, works everywhere) or **Pristine** (extra-sharp text for close-up tutorials).
-  - **Keyboard Shortcuts:** Click either shortcut button and press your preferred key combo to change your Start/Stop (`Ctrl+Shift+R`) or Pause/Resume hotkey.
+  - **Keyboard Shortcuts:** Click either shortcut button and press your preferred key combo to change your Start/Stop (`Ctrl+Shift+R` / `Cmd+Shift+R`) or Pause/Resume hotkey.
 
 ### While Recording
 
-When you click **Record** (or press `Ctrl+Shift+R`), the bar shrinks into a compact **Recording Pill**:
+When you click **Record** (or press `Ctrl+Shift+R` / `Cmd+Shift+R`), the bar shrinks into a compact **Recording Pill**:
 
-- **Hidden from your video:** Acuta hides the Recording Pill from your captured video automatically, so it will never get in the way of your recording.
+- **Hidden from your video:** Acuta hides the Recording Pill from your captured video automatically on Windows and macOS, so it stays out of your recording.
 - **Pause / Resume:** Pause whenever you need a break and resume into the same recording.
-- **Stats (`Ctrl+Shift+D`):** Optional live counter showing frame rate and dropped frames.
+- **Stats (`Ctrl+Shift+D` / `Cmd+Shift+D`):** Optional live counter showing frame rate and dropped frames.
 - **Stop:** Saves your recording safely and lets you open it right away in the editor.
 
-### System Tray Quick Menu
+### System Tray / Menu Bar Quick Menu
 
 - **Left-click** the Acuta tray icon to show or hide the Capture Bar.
 - **Right-click** the tray icon to Start/Stop, Pause/Resume, toggle Stats, check for updates, or quit Acuta.
@@ -83,7 +83,7 @@ When you click **Record** (or press `Ctrl+Shift+R`), the bar shrinks into a comp
 
 Click **Open in Editor** after recording (or click **Editor** on the Capture Bar anytime) to edit your video.
 
-**Your original recording is never overwritten.** Every trim, cut, zoom, and audio change is saved separately in a project file, autosaves automatically, and supports full Undo (`Ctrl+Z`) and Redo (`Ctrl+Y`).
+**Your original recording is never overwritten.** Every trim, cut, zoom, and audio change is saved separately in a project file, autosaves automatically, and supports full Undo (`Ctrl+Z` / `Cmd+Z`) and Redo (`Ctrl+Y` / `Cmd+Shift+Z`).
 
 ### Trimming & Cutting Mistakes
 
@@ -136,7 +136,7 @@ Select **Audio** in the timeline bar to:
 
 ## 4. Exporting Your Video
 
-Click **Export** (or press `Ctrl+E`) to save your finished video.
+Click **Export** (or press `Ctrl+E` / `Cmd+E`) to save your finished video.
 
 | Preset | Best For |
 |---|---|
@@ -155,11 +155,17 @@ Click **Export** (or press `Ctrl+E`) to save your finished video.
 
 ## 5. Where Your Files Are Saved
 
-By default, Acuta saves everything in your Windows Videos folder (`Videos\Acuta\`):
+By default, Acuta saves everything in your user videos folder:
 
-- `rec_YYYY-MM-DD_HHMMSS\` - Your original untouched recordings
-- `projects\` - Your saved edits
-- `exports\` - Your finished videos and GIFs
+- **Windows:** `%USERPROFILE%\Videos\Acuta\`
+- **macOS:** `~/Movies/Acuta/`
+- **Linux:** `~/Videos/Acuta/` (or `$XDG_VIDEOS_DIR/Acuta/`)
+
+Inside that folder:
+
+- `rec_YYYY-MM-DD_HHMMSS/` - Your original untouched recordings
+- `projects/` - Your saved edits
+- `exports/` - Your finished videos and GIFs
 
 If your computer ever crashes or loses power during a recording, Acuta saves video in short chunks every second so your recording up to that moment stays recoverable.
 

@@ -225,6 +225,9 @@ jobs:
           pnpm --dir ui build
 
       - name: Build Linux DEB, AppImage & RPM (Tauri 2)
+        env:
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           cd crates/app
           pnpm dlx @tauri-apps/cli@2 build --config tauri.linux.conf.json --bundles deb appimage rpm

@@ -2,13 +2,15 @@
 
 Acuta is distributed under the **GNU General Public License, Version 3 (`GPL-3.0-only`)**: see [LICENSE](./LICENSE) and [SOURCE_OFFER.txt](./SOURCE_OFFER.txt).
 
-This file documents the third-party binaries, direct and notable transitive libraries, algorithms, and GPL-3.0 compliance details for Acuta's Windows x64 distribution.
+This file documents the third-party binaries, direct and notable transitive libraries, algorithms, and GPL-3.0 compliance details for Acuta's Windows x64, macOS Apple Silicon (`.dmg`), and Linux x64 (`.deb`, `.AppImage`, `.rpm`) distributions.
 
 ---
 
-## 1. Bundled GPL-3.0 Runtime Binaries
+## 1. Bundled & External GPL-3.0 Runtime Binaries
 
-### FFmpeg 8.0.1 (Windows x64 GPL Full-Shared Build)
+### FFmpeg 8.0.1 (Bundled on Windows x64; System-Installed on macOS & Linux)
+- **Windows x64:** Bundles unmodified FFmpeg 8.0.1 shared DLLs (`ffmpeg/bin/`) along with `licenses/FFMPEG-LICENSE.txt` and `licenses/FFMPEG-README.txt`.
+- **macOS & Linux:** Invokes system-installed `ffmpeg` (via Homebrew on macOS or OS packages on Linux); FFmpeg binaries are not bundled in `.dmg`, `.deb`, `.AppImage`, or `.rpm` packages.
 - **License:** GNU General Public License, Version 3 (`GPL-3.0-or-later`)
 - **Distribution Source:** Gyan.dev (`codexffmpeg`) release `8.0.1` (`ffmpeg-8.0.1-full_build-shared.zip`)
 - **Pinned Archive SHA-256:** `e4a40b46e3a3f3e5f2ed28352bd1fd6c733ae3808a8743682ef7f0d4e20c7d51`
@@ -85,7 +87,7 @@ All remaining 375 transitive Windows x64 crates (including `bytemuck`, `rayon`, 
 ## 4. GPL-3.0 Compliance Notes & Redistribution Obligations
 
 ### License Compatibility Summary
-All 382 Windows x64 Rust crates, all UI runtime packages, and the bundled FFmpeg 8.0.1 binaries are compatible with **GPL-3.0-only**:
+All audited Windows x64 Rust crates, all UI runtime packages, and the FFmpeg 8.0.1 binaries bundled on Windows are compatible with **GPL-3.0-only**:
 
 - **Permissive dependencies** (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, `CC0-1.0`, `0BSD`, `Unlicense`, `BlueOak-1.0.0`) are combined into the GPL-3.0 binary.
 - **Strong copyleft (`GPL-3.0-or-later`):** FFmpeg 8.0.1 and `imagequant` (`4.4.1`) are distributed under GPL-3.0 terms with full Corresponding Source availability per GPL-3.0 §6.
@@ -93,21 +95,21 @@ All 382 Windows x64 Rust crates, all UI runtime packages, and the bundled FFmpeg
 - **Weak file-level copyleft (`MPL-2.0`):** `cssparser`, `cssparser-macros`, `dtoa-short`, `option-ext`, and `selectors` are combined into a GPL-3.0 Larger Work as permitted by **MPL-2.0 §3.3**.
 
 ### Bundled Compliance Artifacts
-Every Windows NSIS and WiX MSI installer packages the following verbatim compliance files under the application's `licenses/` directory (configured in `crates/app/tauri.conf.json`):
+All platform packages include the following verbatim compliance files under the application's `licenses/` directory (configured in `crates/app/tauri.conf.json`, `tauri.windows.conf.json`, `tauri.macos.conf.json`, and `tauri.linux.conf.json`):
 
 1. `licenses/LICENSE-GPL-3.0.txt` - Verbatim GNU GPL v3.0 license text.
 2. `licenses/THIRD_PARTY_NOTICES.md` - This notices and compliance document.
 3. `licenses/SOURCE_OFFER.txt` - Written offer for Corresponding Source (GPL-3.0 §6(b) & §6(d), valid >= 3 years).
-4. `licenses/FFMPEG-LICENSE.txt` - Verbatim FFmpeg GPL-3.0 license text from the pinned release.
-5. `licenses/FFMPEG-README.txt` - Complete FFmpeg 8.0.1 build configuration and enabled library manifest.
+4. `licenses/FFMPEG-LICENSE.txt` - Verbatim FFmpeg GPL-3.0 license text from the pinned release (Windows installers).
+5. `licenses/FFMPEG-README.txt` - Complete FFmpeg 8.0.1 build configuration and enabled library manifest (Windows installers).
 
 ### Corresponding Source & Reproducibility (GPL-3.0 §6)
-To reproduce an equivalent Windows x64 binary distribution from Corresponding Source:
+To reproduce an equivalent binary distribution from Corresponding Source:
 
 1. Check out the matching release tag from <https://github.com/matthewsardeng/acuta>.
-2. Run `powershell -File tools/vendor-ffmpeg.ps1 -Version 8.0.1` (verifies SHA-256 `e4a40b46e3a3f3e5f2ed28352bd1fd6c733ae3808a8743682ef7f0d4e20c7d51`).
-3. Run `pnpm --dir ui install --frozen-lockfile` and `pnpm --dir ui build`.
-4. Run `Push-Location crates/app; pnpm dlx @tauri-apps/cli@2 build --bundles nsis msi; Pop-Location` (Cargo locks exact crate versions via `Cargo.lock`).
+2. **Windows:** Run `powershell -File tools/vendor-ffmpeg.ps1 -Version 8.0.1` (verifies SHA-256 `e4a40b46e3a3f3e5f2ed28352bd1fd6c733ae3808a8743682ef7f0d4e20c7d51`), build WASM/UI (`pnpm --dir ui install --frozen-lockfile && pnpm --dir ui build`), and run `Push-Location crates/app; pnpm dlx @tauri-apps/cli@2 build --bundles nsis msi; Pop-Location`.
+3. **macOS:** Run `brew install ffmpeg`, build WASM/UI, and run `(cd crates/app && pnpm dlx @tauri-apps/cli@2 build --config tauri.macos.conf.json --bundles dmg app)`.
+4. **Linux:** Install WebKitGTK 4.1, GTK 3, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `ffmpeg`, and `pulseaudio-utils`; build WASM/UI; and run `(cd crates/app && NO_STRIP=true APPIMAGE_EXTRACT_AND_RUN=1 pnpm dlx @tauri-apps/cli@2 build --config tauri.linux.conf.json --bundles deb appimage rpm)`.
 
 ### Redistribution Checklist
 Anyone redistributing Acuta binaries (unmodified or modified) must:
