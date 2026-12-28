@@ -12,7 +12,7 @@
 
 ## Demo
 
-https://github.com/user-attachments/assets/f3b56698-538d-4edd-aa56-728ff371dac7
+https://github.com/user-attachments/assets/172478ef-04f1-4e86-82fc-1bd6ea194813
 
 ## What Acuta Does
 
