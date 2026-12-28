@@ -1,6 +1,6 @@
 # Acuta - System Architecture
 
-**Status:** Final v1.0 (2026-12-03; rebranded to Acuta 2026-12-06)  
+**Status:** v1.1 (cross-platform Windows, macOS, and Linux support added 2026-12-25)  
 **Official Name:** Acuta  
 **License:** GPL-3.0
 
@@ -17,7 +17,7 @@ If you just want the simple picture of how Acuta stays fast and sharp, it works 
 
 *The rest of this document is the technical engineering reference for contributors.*
 
-Acuta is a Windows-first, lightweight, high-refresh-rate desktop screen recorder and non-destructive video editor built on Tauri 2 and Rust. It captures full-resolution variable-frame-rate screen footage alongside high-frequency input and focus telemetry, renders smooth spring-driven cursor and camera motion identically in a WebGPU preview and a native `wgpu` export pipeline, and guarantees sharp, no-blur zoomed exports directly from native source pixels.
+Acuta is a cross-platform (Windows, macOS, and Linux) lightweight, high-refresh-rate desktop screen recorder and non-destructive video editor built on Tauri 2 and Rust. It captures full-resolution screen footage alongside input telemetry, renders smooth spring-driven cursor and camera motion identically in a WebGPU preview and a native `wgpu` export pipeline, and guarantees sharp, no-blur zoomed exports directly from native source pixels.
 
 ## Table of Contents
 
@@ -40,7 +40,7 @@ Acuta is a Windows-first, lightweight, high-refresh-rate desktop screen recorder
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Platform scope | Windows-first MVP; capture, telemetry, and encoding behind Rust traits (`CaptureSource`, `VideoEncoder`, `InputRecorder`) | Ships fast on Windows without lowest-common-denominator compromises while keeping a clean seam for a later macOS backend. |
+| Platform scope | Windows, macOS, and Linux desktop builds behind shared Rust traits (`CaptureSource`, `VideoEncoder`, `InputRecorder`) | Native Windows D3D11/WGC/WASAPI backend stays zero-copy while macOS and Linux ship dedicated backends without lowest-common-denominator compromises. |
 | Application & rendering stack | Tauri 2 + SolidJS/TypeScript/Vite UI; WebCodecs + WebGPU preview; Rust `wgpu` export; shared WGSL shaders; shared `motion-core` crate (native + WASM) | Small footprint compared to Electron, hardware-accelerated preview in WebView2, native GPU export, and bit-identical motion/shader logic across preview and export. |
 | Recording intermediate format | HEVC hardware encode (H.264 fallback), short GOP (~0.5 s), high quality, fragmented MP4, VFR | Edit-friendly scrubbing and crash safety without massive all-intra files; export re-encodes to final delivery presets. |
 | Cursor capture & rendering | Excluded from video capture (WGC `IsCursorCaptureEnabled = false`; DXGI never composites cursor); re-rendered from telemetry. Capture hash-deduped bitmaps AND map known system cursor kinds to bundled vector SVGs (vector default, bitmap optional) | Prevents baked-in blurry or jittery cursors; vector cursors stay razor-sharp at any zoom level while custom app cursors remain faithful. |
@@ -48,11 +48,11 @@ Acuta is a Windows-first, lightweight, high-refresh-rate desktop screen recorder
 | Extra telemetry | Foreground window bounds, focused-element bounds (WinEvent + UI Automation), and text caret rect (`GetGUIThreadInfo`). No scroll, keyboard, or drag records (drags are derived from button down/up pairs) | Enables smart auto-zoom on active controls and text inputs without keylogger-like privacy or AV risks. |
 | Zoom model | Deterministic auto-zoom generator produces editable timeline segments tagged `auto`; regenerating replaces only untouched `auto` segments; inside a segment, camera follows cursor via dead-zone + spring | Combines zero-effort auto-zoom with full manual control and non-destructive re-tuning. |
 | MVP timeline operations | Trim start/end and cut/delete ranges via non-destructive edit list over source time | Covers essential editing without complicating telemetry time-remapping (speed ramps, multi-clip, webcam, text deferred post-1.0). |
-| Audio capture & processing | Separate WASAPI loopback (system) and WASAPI shared-mode (mic) tracks, QPC-anchored; per-track volume/mute; optional RNNoise on mic at export | Keeps voice and system audio independently mixable and clean without real-time CPU overhead during capture. |
+| Audio capture & processing | Separate system and mic tracks (WASAPI loopback/mic on Windows, `avfoundation` on macOS, PipeWire/PulseAudio `parecord` on Linux), timestamp-anchored; per-track volume/mute; optional RNNoise on mic at export | Keeps voice and system audio independently mixable and clean without real-time CPU overhead during capture. |
 | License | GPL-3.0 | Permits bundling `gifski` for high-quality GIFs and a GPL FFmpeg build with `x264`/`x265` software fallbacks and `libvmaf`. |
 | Visual theme | Dark-first liquid glass (Windows 11 Mica/Acrylic via Tauri `window-vibrancy`), neutral greys, single restrained accent reserved for record/active states; monochrome light theme later as a token swap | Video reads best on neutral dark surfaces; native OS vibrancy avoids synthetic glassmorphism bloat. |
 | Frontend framework & icons | SolidJS + TypeScript + Vite; hand-tuned inline SVGs animated with CSS/WAAPI (`jiggicons.com`-inspired), no animation library | Fine-grained reactivity keeps a 60+ fps playhead/timeline free of virtual-DOM churn with minimal bundle size. |
-| Minimum Windows version | Windows 10 2004 (build 19041)+. Win11: WGC borderless (`IsBorderRequired = false`). Win10: DXGI Desktop Duplication for displays (no yellow border), WGC with border for windows | Broad reach while avoiding the yellow capture border wherever the OS allows it. |
+| Minimum OS versions | Windows 10 2004 (build 19041)+ (Win11: WGC borderless; Win10: DXGI DD for displays, WGC for windows); macOS 13.0+ (Apple Silicon); 64-bit Linux (X11 or Wayland with WebKitGTK 4.1) | Broad desktop reach while using native capture and packaging on each OS. |
 | Frame timing | VFR recording (encode only changed frames, capped at target FPS, exact QPC timestamps); CFR export holding last source frame while computing cursor/camera every output frame | Minimizes encoder and disk load on static screens while producing silky high-FPS zooms and cursor motion at export. |
 | Recording UX flow | Tray-resident + global hotkey -> floating capture bar (display/window/region, mic, system audio, FPS chip defaulting to native Hz, record) -> region via full-screen dim drag overlay -> collapses to tiny pill (timer/pause/stop) excluded via `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` -> stop opens editor | Keeps the UI out of the user's way before and during capture, transitioning straight into editing. |
 | Cursor smoothing | Critically-damped spring physics (single "Smoothness" slider + Advanced stiffness/damping); `motion-core` pre-bakes cursor and camera tracks at fixed 1 kHz into typed arrays on parameter change | Natural feel with O(1) timeline seeking and bit-identical preview/export parity. |
@@ -110,15 +110,15 @@ recorder/
 ├── Cargo.toml                  # Cargo workspace root
 ├── LICENSE                     # GPL-3.0
 ├── crates/
-│   ├── capture-win/            # CaptureSource trait + WGC & DXGI implementations, display/Hz enum
-│   ├── encode/                 # VideoEncoder trait + FFmpeg HW/SW encode, probe & fallback
-│   ├── telemetry-win/          # InputRecorder trait + hooks, watchdog, cursor bitmaps, WinEvent/UIA/caret
+│   ├── capture-win/            # CaptureSource trait + Windows (WGC/DXGI/WASAPI), macOS (macos.rs), Linux (linux.rs)
+│   ├── encode/                 # VideoEncoder trait + Windows FFmpeg D3D11 DLLs & Unix FFmpeg CLI (unix_ffmpeg.rs)
+│   ├── telemetry-win/          # InputRecorder trait + Windows hooks/UIA, macOS (macos.rs), Linux (linux.rs)
 │   ├── telemetry-format/       # Binary log reader/writer, CBOR framing, recording.json & project.json schemas
 │   ├── motion-core/            # Pure Rust (no OS deps): springs, auto-zoom, 1 kHz baker; native + wasm32
 │   ├── render/                 # wgpu native compositor, shader build-time assembly, resvg cursor atlas
-│   ├── export/                 # Export pipeline: FFmpeg decode, wgpu render, encode, gifski, RNNoise audio mix
-│   └── app/                    # Tauri 2 backend: commands, tray, hotkeys, window-vibrancy, demux server
-├── ui/                         # SolidJS + TypeScript + Vite frontend (capture bar, overlay, pill, editor)
+│   ├── export/                 # Export pipeline: Windows D3D11 & Unix FFmpeg decode (decoder_unix.rs), wgpu render, encode, gifski, RNNoise
+│   └── app/                    # Tauri 2 backend, platform configs (tauri.{windows,macos,linux}.conf.json, Info.plist)
+├── ui/                         # SolidJS + TypeScript + Vite frontend (including canvasFallbackPreview.ts)
 ├── shaders/
 │   ├── common/                 # Shared WGSL: resampling, FSR1 EASU/RCAS, SDFs, compositor passes
 │   ├── prelude_web.wgsl        # Pass 0: WebGPU texture_external -> linear rgba16float + mip chain
@@ -158,6 +158,14 @@ recorder/
   - **Standard (4:2:0 8-bit):** Default, broadest hardware decode support.
   - **Pristine (HEVC 4:4:4):** Offered when hardware 4:4:4 encode succeeds; preserves ClearType subpixel colour fringes and coloured syntax-highlighted text. *Phase 0 S3 ratified fallback:* Edge/WebView2 WebCodecs does not decode HEVC Rext 4:4:4 (`hw: false, sw: false`), so Pristine recordings automatically use the background H.264 4:2:0 preview proxy in the editor while native `wgpu` export reads the original Pristine 4:4:4 source directly (see [docs/spikes/RESULTS.md](./spikes/RESULTS.md)).
 - **Startup Capability Probing:** At first launch (and after GPU driver changes), short synthetic test encodes bound to each encoder's owning DXGI adapter LUID-with a strict per-encoder probe timeout (e.g., 3 s, avoiding Optimus/QSV stalls seen in Spike S1)-measure sustainable throughput per codec/resolution/FPS and cache results. If a user selects a configuration exceeding measured throughput (e.g., 4K@240 on a single NVENC engine), the FPS chip displays a warning and suggests a sustainable cap.
+
+### macOS & Linux Backends
+
+Non-Windows targets reuse `telemetry-format`, `motion-core`, `render`, `export` (`wgpu` on Metal/Vulkan), and the SolidJS UI, swapping only platform capture, telemetry, and FFmpeg process seams:
+
+- **macOS (`crates/capture-win/src/macos.rs`, `crates/telemetry-win/src/macos.rs`):** CoreGraphics display and window enumeration with permission checks (`CGPreflightScreenCaptureAccess`), FFmpeg `avfoundation` video and audio capture, VideoToolbox hardware encoding via `crates/encode/src/unix_ffmpeg.rs` (with software fallback), CoreGraphics pointer and button telemetry, and `NSWindow` `setSharingType:` capture exclusion for the Recording Pill. Packaged with `crates/app/tauri.macos.conf.json` and `crates/app/Info.plist`.
+- **Linux (`crates/capture-win/src/linux.rs`, `crates/telemetry-win/src/linux.rs`):** Hyprland (`hyprctl`) and X11 (`xrandr`) display enumeration, `ffmpeg` `x11grab` (X11) and `grim` (Wayland) capture, PipeWire/PulseAudio (`pactl` / `parecord`) audio capture, VAAPI/NVENC/software FFmpeg encoding via `crates/encode/src/unix_ffmpeg.rs`, and `hyprctl` / `xdotool` pointer telemetry. Packaged with `crates/app/tauri.linux.conf.json`.
+- **Unix Export & Preview Fallback:** `crates/export/src/decoder_unix.rs` decodes source video through the system `ffmpeg` binary into `wgpu` on Metal/Vulkan, and `ui/src/canvasFallbackPreview.ts` provides canvas preview playback when WebGPU/WebCodecs is unavailable in the system webview.
 
 ### Pause/Resume, Audio, and OS Edge Cases
 

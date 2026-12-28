@@ -4,6 +4,24 @@ All notable changes to **Acuta** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-28
+
+Cross-platform release adding macOS (Apple Silicon) and Linux (X11 and Wayland/Hyprland) support alongside Windows.
+
+### Added
+- **macOS Backend & Packaging:** Added CoreGraphics display/window enumeration and screen capture permission checks, FFmpeg `avfoundation` video/audio capture, VideoToolbox hardware encoding (with software fallback), CoreGraphics pointer/button telemetry (`crates/capture-win/src/macos.rs`, `crates/telemetry-win/src/macos.rs`), `NSWindow` `setSharingType:` capture exclusion, and Tauri macOS bundle config (`crates/app/tauri.macos.conf.json`, `crates/app/Info.plist`, `crates/app/icons/icon.icns`).
+- **Linux Backend & Packaging:** Added Hyprland (`hyprctl`) and X11 (`xrandr`) display enumeration, `ffmpeg` `x11grab` (X11) and `grim` (Wayland) capture, PipeWire/PulseAudio (`pactl` / `parecord`) audio capture, VAAPI/NVENC/software FFmpeg encoding, `hyprctl` / `xdotool` pointer telemetry (`crates/capture-win/src/linux.rs`, `crates/telemetry-win/src/linux.rs`), and Tauri Linux bundle config (`crates/app/tauri.linux.conf.json`).
+- **Unix FFmpeg Export & Preview Fallback:** Added `crates/encode/src/unix_ffmpeg.rs`, `crates/export/src/decoder_unix.rs` for `wgpu` Metal/Vulkan export, and `ui/src/canvasFallbackPreview.ts` for environments without WebGPU/WebCodecs preview support.
+- **Cross-Platform CI & Release Workflows:** Expanded `.github/workflows/ci.yml` and `.github/workflows/release.yml` to build and publish macOS `.dmg` and Linux `.deb`, `.AppImage`, and `.rpm` artifacts alongside Windows `.exe` and `.msi` installers with a unified `SHA256SUMS.txt`.
+
+### Changed
+- **Windows Bundle Isolation:** Moved Windows-specific FFmpeg DLL bundle resources into `crates/app/tauri.windows.conf.json` so macOS and Linux packages build without Windows binaries.
+- **Linux AppImage Packaging:** Added `NO_STRIP=true` and `APPIMAGE_EXTRACT_AND_RUN=1` to the Ubuntu 24.04 AppImage build step in `.github/workflows/release.yml` to avoid `linuxdeploy` `strip` failures on `.relr.dyn` ELF sections.
+- **README Media:** Updated the README banner to the Luminous Mist Diagonal design, added the Open Graph preview image (`docs/media/acuta-og-preview.png`), and updated the embedded 60 fps demo video.
+
+### Documentation
+- Updated `README.md`, `docs/USER_GUIDE.md`, `docs/TROUBLESHOOTING.md`, `docs/ARCHITECTURE.md`, `THIRD_PARTY_NOTICES.md`, `SOURCE_OFFER.txt`, and `CONTRIBUTING.md` to document Windows, macOS, and Linux support, requirements, shortcuts, file paths, and build instructions.
+
 ## [1.0.3] - 2026-12-08
 
 Critical Editor playback, recording-switch, and Capture Bar window-dragging bug-fix release.
@@ -31,7 +49,7 @@ Bug-fix and polish release improving Windows installer/binary icon embedding, Ca
 
 ### Fixed & Improved
 - **Windows Installer & Executable Icons:** Regenerated `crates/app/icons/icon.ico` with Win32/NSIS-compliant uncompressed 32-bit BGRA DIB entries (`16x16` through `64x64`) plus `256x256` PNG, added obsidian NSIS header/sidebar bitmaps, configured explicit `nsis.installerIcon`, and wired `window_icon_path` + `rerun-if-changed` in `crates/app/build.rs`.
-- **Non-Selectable UI Chrome & Effortless Window Dragging:** Disabled accidental text selection app-wide (preserving text selection in inputs/textareas), added a 6-dot drag grip handle to the Capture Bar and Recording Pill, made the resolution/disk info pill and dividers draggable, and added a `>6px` click-drag threshold across bar controls so the floating bar can be dragged from anywhere without triggering accidental clicks.
+- **Non-Selectable UI Chrome & Window Dragging:** Disabled accidental text selection app-wide (preserving text selection in inputs/textareas), added a 6-dot drag grip handle to the Capture Bar and Recording Pill, made the resolution/disk info pill and dividers draggable, and added a `>6px` click-drag threshold across bar controls so the floating bar can be dragged from anywhere without triggering accidental clicks.
 - **Editor Play/Pause Sync:** Added `onPlayStateChange` synchronization to `WebCodecsPreviewController` and end-of-clip rewind handling so the Play/Pause button always reflects live playback state.
 - **Zero-Lag Preview Cursor:** Upgraded `crates/motion-core` cursor smoothing to zero-phase forward-backward critically damped spring smoothing (0 ms phase delay), locked preview cursor/camera sampling to the exact decoded `VideoFrame` PTS (`activeFrame.timestamp`), and added sliding compressed-sample batch caching in `WebCodecsPreviewController`.
 - **Documentation & Demo Media:** Added a pure-black README banner (`docs/media/acuta-banner.png`), replaced the large repo MP4 link with an inline GitHub video embed of the updated v8 demo, and removed em dashes across documentation and UI copy.

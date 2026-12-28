@@ -1,5 +1,5 @@
-ACUTA — WRITTEN OFFER FOR CORRESPONDING SOURCE (GPL-3.0 §6)
-===========================================================
+ACUTA: WRITTEN OFFER FOR CORRESPONDING SOURCE (GPL-3.0 §6)
+==========================================================
 
 Acuta is free software distributed under the terms of the GNU General
 Public License, Version 3 (GPL-3.0-only). A verbatim copy of the GPL-3.0
@@ -9,19 +9,20 @@ license text is bundled alongside this installation in:
 
 1. Acuta Corresponding Source
 -----------------------------
-Complete Corresponding Source for Acuta — including Rust workspace crates,
+Complete Corresponding Source for Acuta (including Rust workspace crates,
 SolidJS/TypeScript UI, WGSL shaders, vector cursor SVGs, Tauri packaging
-configuration, and build scripts — is publicly available from the official
+configuration, and build scripts) is publicly available from the official
 project repository matching the installed release version tag:
 
   https://github.com/matthewsardeng/acuta
 
 2. Bundled FFmpeg 8.0.1 (GPL-3.0) Corresponding Source
 ------------------------------------------------------
-This distribution bundles unmodified Windows x64 shared binaries (`avcodec-62`,
+Windows x64 installers bundle unmodified shared binaries (`avcodec-62`,
 `avdevice-62`, `avfilter-11`, `avformat-62`, `avutil-60`, `swresample-6`,
 `swscale-9`, and `ffmpeg.exe`) from the pinned Gyan.dev FFmpeg 8.0.1 GPL
-full-shared release:
+full-shared release. macOS and Linux packages invoke system-installed FFmpeg
+and do not bundle FFmpeg binaries:
 
   Version:  FFmpeg 8.0.1 (GPL-3.0)
   Archive:  ffmpeg-8.0.1-full_build-shared.zip
