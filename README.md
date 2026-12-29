@@ -3,11 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/matthewsardeng/acuta/releases/latest">Download</a> &nbsp;&middot;&nbsp;
-  <a href="./docs/USER_GUIDE.md">User guide</a> &nbsp;&middot;&nbsp;
-  <a href="./docs/KEYBOARD_SHORTCUTS.md">Shortcuts</a> &nbsp;&middot;&nbsp;
-  <a href="./docs/ARCHITECTURE.md">Architecture</a> &nbsp;&middot;&nbsp;
-  <a href="./THIRD_PARTY_NOTICES.md">Notices</a>
+  <a href="https://github.com/matthewsardeng/acuta/releases/latest"><img src="https://img.shields.io/badge/Download-DC2626?style=flat&logo=github&logoColor=white" alt="Download Acuta" /></a>
+  <a href="./docs/USER_GUIDE.md"><img src="https://img.shields.io/badge/User%20Guide-161616?style=flat&logo=readthedocs&logoColor=white" alt="User Guide" /></a>
+  <a href="./docs/KEYBOARD_SHORTCUTS.md"><img src="https://img.shields.io/badge/Shortcuts-30363D?style=flat" alt="Keyboard Shortcuts" /></a>
+  <a href="./docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Architecture-475569?style=flat&logo=rust&logoColor=white" alt="Architecture" /></a>
+  <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/Notices-595854?style=flat&logo=opensourceinitiative&logoColor=white" alt="Third-Party Notices" /></a>
 </p>
 
 ## Preview
@@ -26,11 +26,32 @@ https://github.com/user-attachments/assets/172478ef-04f1-4e86-82fc-1bd6ea194813
 
 Grab `v1.1.0` from [GitHub Releases](https://github.com/matthewsardeng/acuta/releases/latest) (checksums in `SHA256SUMS.txt`):
 
-| Platform | Packages | Notes |
-| :--- | :--- | :--- |
-| **Windows (x64)** | `Acuta_1.1.0_x64-setup.exe`, `.msi` | FFmpeg and WebView2 bundled or auto-installed |
-| **macOS (Apple Silicon)** | `Acuta_1.1.0_aarch64.dmg` | Run `brew install ffmpeg`; grant Screen Recording and Mic |
-| **Linux (x64)** | `.deb`, `.rpm`, `.AppImage` | Requires `ffmpeg`, `pulseaudio-utils`, and `grim` (Wayland) |
+<table>
+  <thead>
+    <tr>
+      <th width="240" align="left">Platform</th>
+      <th width="360" align="left">Packages</th>
+      <th width="660" align="left">Notes</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Windows (x64)</strong></td>
+      <td><code>Acuta_1.1.0_x64-setup.exe</code>, <code>.msi</code></td>
+      <td>FFmpeg and WebView2 bundled or auto-installed</td>
+    </tr>
+    <tr>
+      <td><strong>macOS (Apple Silicon)</strong></td>
+      <td><code>Acuta_1.1.0_aarch64.dmg</code></td>
+      <td>Run <code>brew install ffmpeg</code>; grant Screen Recording and Mic</td>
+    </tr>
+    <tr>
+      <td><strong>Linux (x64)</strong></td>
+      <td><code>.deb</code>, <code>.rpm</code>, <code>.AppImage</code></td>
+      <td>Requires <code>ffmpeg</code>, <code>pulseaudio-utils</code>, and <code>grim</code> (Wayland)</td>
+    </tr>
+  </tbody>
+</table>
 
 ## Requirements
 
