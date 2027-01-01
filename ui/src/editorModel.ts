@@ -536,14 +536,26 @@ export function createSyntheticEditorWorkspace(): EditorProjectWorkspace {
       cursor: {
         renderer: "vector",
         size: 1.0,
+        keep_size_constant_on_zoom: true,
+        sway_strength: 0,
+        click_bounce_strength: 0.12,
+        motion_blur_strength: 0,
+        loop_cursor: false,
         spring: { stiffness: 676, damping: 52 },
         idle_hide: { enabled: true, after_ms: 3000, fade_ms: 400 },
-        ripple: { enabled: true, radius: 28, duration_ms: 320, opacity: 0.45 },
+        ripple: {
+          enabled: true,
+          style: "ripple",
+          color: "#FFFFFF",
+          radius: 28,
+          duration_ms: 320,
+          opacity: 0.45,
+        },
       },
       zoom: {
         auto: {
           enabled: true,
-          triggers: { click: true, focus: true, caret: true },
+          triggers: { click: true, focus: true, caret: true, zoom_mark: true },
           scale: 1.33,
           hold_ms: 1200,
           min_gap_ms: 600,

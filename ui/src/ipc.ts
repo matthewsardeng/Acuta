@@ -66,9 +66,13 @@ export interface CapturePreferences {
   quality_mode?: "standard" | "pristine";
 }
 
+export type ThemePreference = "system" | "dark" | "light";
+
 export interface AppSettings {
   global_hotkey: string;
   pause_hotkey: string;
+  zoom_mark_hotkey?: string;
+  theme?: ThemePreference;
   countdown_seconds: number;
   recordings_dir: string;
   show_debug_stats: boolean;
@@ -379,8 +383,17 @@ export interface IdleHideSettings {
   fade_ms: number;
 }
 
+export type ClickEffectStyle =
+  | "ripple"
+  | "double_ring"
+  | "spotlight"
+  | "burst"
+  | "unknown";
+
 export interface RippleSettings {
   enabled: boolean;
+  style?: ClickEffectStyle;
+  color?: string;
   radius: number;
   duration_ms: number;
   opacity: number;
@@ -389,6 +402,11 @@ export interface RippleSettings {
 export interface CursorSettings {
   renderer: CursorRenderer;
   size: number;
+  keep_size_constant_on_zoom?: boolean;
+  sway_strength?: number;
+  click_bounce_strength?: number;
+  motion_blur_strength?: number;
+  loop_cursor?: boolean;
   spring: SpringSettings;
   idle_hide: IdleHideSettings;
   ripple: RippleSettings;
@@ -398,6 +416,7 @@ export interface AutoZoomTriggers {
   click: boolean;
   focus: boolean;
   caret: boolean;
+  zoom_mark?: boolean;
 }
 
 export type EasingCurve =

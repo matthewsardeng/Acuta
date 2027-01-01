@@ -2328,3 +2328,56 @@
   gap: var(--space-2);
   flex-shrink: 0;
 }
+
+.inspector-swatches {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.inspector-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  cursor: pointer;
+  transition: transform var(--duration-fast) var(--ease-snappy);
+}
+
+.inspector-swatch[aria-pressed="true"] {
+  box-shadow: var(--focus-ring);
+}
+
+.inspector-swatch:hover {
+  transform: scale(1.08);
+}
+
+.inspector-swatch-picker {
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+
+.timeline-zoom-mark-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  transform: translateX(-1px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--accent-record-fg);
+  cursor: pointer;
+  z-index: 4;
+}
+
+.timeline-zoom-mark-tick:hover {
+  background: var(--accent-record);
+}

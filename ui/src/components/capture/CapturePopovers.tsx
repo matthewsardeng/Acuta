@@ -6,6 +6,7 @@ import type {
   CaptureSourcesSnapshot,
   DisplayInfo,
   PreflightReport,
+  ThemePreference,
   WindowInfo,
 } from "../../ipc";
 import {
@@ -185,6 +186,7 @@ export interface CapturePopoversProps {
   onSelectFpsCap: (hz: number | null) => void;
   onSelectCountdown: (secs: number) => void;
   onSelectQuality: (mode: QualityMode) => void;
+  onSelectTheme: (theme: ThemePreference) => void;
   onToggleEditingHotkey: (slot: Exclude<EditingHotkeySlot, "none">) => void;
 }
 
@@ -448,6 +450,43 @@ export function CapturePopovers(props: CapturePopoversProps) {
             editing={props.editingHotkey === "pause"}
             onToggleEdit={() => props.onToggleEditingHotkey("pause")}
           />
+
+          <HotkeyRow
+            label="Mark Zoom"
+            ariaLabel="Configure mark zoom hotkey"
+            hotkey={props.settings.zoom_mark_hotkey ?? "Ctrl+Alt+Z"}
+            editing={props.editingHotkey === "zoom_mark"}
+            onToggleEdit={() => props.onToggleEditingHotkey("zoom_mark")}
+          />
+
+          <div class="settings-row">
+            <span class="settings-row__label">Appearance</span>
+            <fieldset
+              class="settings-segment"
+              aria-label="Appearance theme"
+              onKeyDown={(ev) => props.onSegmentGroupKeyDown(ev)}
+            >
+              <For each={["system", "dark", "light"] as const}>
+                {(mode) => (
+                  <button
+                    type="button"
+                    class="settings-segment__btn"
+                    aria-pressed={(props.settings.theme ?? "system") === mode}
+                    tabIndex={
+                      (props.settings.theme ?? "system") === mode ? 0 : -1
+                    }
+                    onClick={() => props.onSelectTheme(mode)}
+                  >
+                    {mode === "system"
+                      ? "Auto"
+                      : mode === "dark"
+                        ? "Dark"
+                        : "Light"}
+                  </button>
+                )}
+              </For>
+            </fieldset>
+          </div>
         </section>
       </Show>
     </>

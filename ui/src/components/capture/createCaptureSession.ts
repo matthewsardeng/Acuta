@@ -26,6 +26,7 @@ import type {
   UpdateCheckResult,
   WindowInfo,
 } from "../../ipc";
+import { applyThemePreference } from "../../styles/theme";
 import {
   buildFpsOptions,
   formatHz,
@@ -43,7 +44,7 @@ export type ActivePopover =
   | "fps"
   | "settings";
 export type QualityMode = "standard" | "pristine";
-export type EditingHotkeySlot = "none" | "record" | "pause";
+export type EditingHotkeySlot = "none" | "record" | "pause" | "zoom_mark";
 
 export function createCaptureSession() {
   const tauri = isTauriRuntime();
@@ -68,6 +69,8 @@ export function createCaptureSession() {
   const [settings, setSettings] = createSignal<AppSettings>({
     global_hotkey: "Ctrl+Shift+R",
     pause_hotkey: "Ctrl+Shift+P",
+    zoom_mark_hotkey: "Ctrl+Alt+Z",
+    theme: "system",
     countdown_seconds: 0,
     recordings_dir: "",
     show_debug_stats: false,
@@ -464,6 +467,10 @@ export function createCaptureSession() {
       }
     }, 1000);
   };
+
+  createEffect(() => {
+    applyThemePreference(settings().theme ?? "system");
+  });
 
   const saveSettings = async (patch: Partial<AppSettings>) => {
     const next: AppSettings = {

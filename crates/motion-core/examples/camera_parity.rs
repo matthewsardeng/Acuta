@@ -67,6 +67,7 @@ fn main() {
                     click: true,
                     focus: false,
                     caret: false,
+                    zoom_mark: true,
                 },
                 ease_in: ZoomEaseSpec {
                     duration_ms: 200,

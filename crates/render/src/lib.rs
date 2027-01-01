@@ -145,6 +145,27 @@ pub struct ShadowParams {
     pub offset_y_px: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum ClickEffectStyle {
+    #[default]
+    Ripple = 0,
+    DoubleRing = 1,
+    Spotlight = 2,
+    Burst = 3,
+}
+
+impl ClickEffectStyle {
+    pub fn as_f32(self) -> f32 {
+        match self {
+            Self::Ripple => 0.0,
+            Self::DoubleRing => 1.0,
+            Self::Spotlight => 2.0,
+            Self::Burst => 3.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CursorOverlayParams {
     pub src_x: f32,
@@ -162,6 +183,16 @@ pub struct CursorOverlayParams {
     pub uv_rect: [f32; 4],
 
     pub is_premultiplied: bool,
+
+    pub keep_size_constant_on_zoom: bool,
+
+    pub sway_rad: f32,
+
+    pub vel_src_x: f32,
+
+    pub vel_src_y: f32,
+
+    pub motion_blur_strength: f32,
 }
 
 impl Default for CursorOverlayParams {
@@ -176,11 +207,16 @@ impl Default for CursorOverlayParams {
             hotspot_norm_y: 0.0,
             uv_rect: [0.0, 0.0, 1.0, 1.0],
             is_premultiplied: true,
+            keep_size_constant_on_zoom: true,
+            sway_rad: 0.0,
+            vel_src_x: 0.0,
+            vel_src_y: 0.0,
+            motion_blur_strength: 0.0,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RippleOverlayParams {
     pub src_x: f32,
     pub src_y: f32,
@@ -188,6 +224,26 @@ pub struct RippleOverlayParams {
     pub radius_src_px: f32,
 
     pub alpha: f32,
+
+    pub style: ClickEffectStyle,
+
+    pub color_linear: [f32; 3],
+
+    pub progress: f32,
+}
+
+impl Default for RippleOverlayParams {
+    fn default() -> Self {
+        Self {
+            src_x: 0.0,
+            src_y: 0.0,
+            radius_src_px: 0.0,
+            alpha: 0.0,
+            style: ClickEffectStyle::Ripple,
+            color_linear: [1.0, 1.0, 1.0],
+            progress: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,14 +335,16 @@ pub struct CompositorUniforms {
     pub cursor_uv: [f32; 4],
     pub cursor_style: [f32; 4],
     pub ripple_params: [f32; 4],
+    pub ripple_color: [f32; 4],
+    pub cursor_motion: [f32; 4],
 }
 
 impl CompositorUniforms {
-    pub const BYTE_SIZE: usize = 256;
+    pub const BYTE_SIZE: usize = 288;
 
-    pub fn to_f32_array(&self) -> [f32; 64] {
-        let mut out = [0.0f32; 64];
-        let rows: [[f32; 4]; 16] = [
+    pub fn to_f32_array(&self) -> [f32; 72] {
+        let mut out = [0.0f32; 72];
+        let rows: [[f32; 4]; 18] = [
             self.dims,
             self.content_rect,
             self.xform_row0,
@@ -303,6 +361,8 @@ impl CompositorUniforms {
             self.cursor_uv,
             self.cursor_style,
             self.ripple_params,
+            self.ripple_color,
+            self.cursor_motion,
         ];
         for (i, row) in rows.iter().enumerate() {
             out[i * 4..i * 4 + 4].copy_from_slice(row);
@@ -463,10 +523,19 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
     let cursor_out_x = (params.cursor.src_x - tx) * inv_sx;
     let cursor_out_y = (params.cursor.src_y - ty) * inv_sy;
     let cursor_size_src = params.cursor.base_size_src_px.max(0.0) * params.cursor.scale.max(0.0);
-    let cursor_draw_w = cursor_size_src * inv_sx;
-    let cursor_draw_h = cursor_size_src * inv_sy;
+    let (cursor_draw_w, cursor_draw_h) = if params.cursor.keep_size_constant_on_zoom {
+        (
+            cursor_size_src * (content_w / src_w),
+            cursor_size_src * (content_h / src_h),
+        )
+    } else {
+        (cursor_size_src * inv_sx, cursor_size_src * inv_sy)
+    };
     let cursor_draw_x = cursor_out_x - params.cursor.hotspot_norm_x * cursor_draw_w;
     let cursor_draw_y = cursor_out_y - params.cursor.hotspot_norm_y * cursor_draw_h;
+
+    let vel_out_x = params.cursor.vel_src_x * inv_sx;
+    let vel_out_y = params.cursor.vel_src_y * inv_sy;
 
     let ripple_out_x = (params.ripple.src_x - tx) * inv_sx;
     let ripple_out_y = (params.ripple.src_y - ty) * inv_sy;
@@ -509,14 +578,26 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
             } else {
                 0.0
             },
-            0.0,
-            0.0,
+            params.cursor.sway_rad.clamp(-0.5, 0.5),
+            params.cursor.motion_blur_strength.clamp(0.0, 1.0),
         ],
         ripple_params: [
             ripple_out_x,
             ripple_out_y,
             ripple_radius_out,
             params.ripple.alpha.clamp(0.0, 1.0),
+        ],
+        ripple_color: [
+            params.ripple.color_linear[0].clamp(0.0, 1.0),
+            params.ripple.color_linear[1].clamp(0.0, 1.0),
+            params.ripple.color_linear[2].clamp(0.0, 1.0),
+            params.ripple.style.as_f32(),
+        ],
+        cursor_motion: [
+            vel_out_x,
+            vel_out_y,
+            params.ripple.progress.clamp(0.0, 1.0),
+            0.0,
         ],
     }
 }
@@ -580,12 +661,45 @@ mod tests {
     }
 
     #[test]
-    fn uniforms_struct_is_exact_256_bytes_for_wgsl_alignment() {
+    fn uniforms_struct_is_exact_288_bytes_for_wgsl_alignment() {
         assert_eq!(
             std::mem::size_of::<CompositorUniforms>(),
             CompositorUniforms::BYTE_SIZE
         );
-        assert_eq!(CompositorUniforms::BYTE_SIZE, 256);
+        assert_eq!(CompositorUniforms::BYTE_SIZE, 288);
+    }
+
+    #[test]
+    fn keep_size_constant_on_zoom_locks_cursor_output_dimensions() {
+        let base_cursor = CursorOverlayParams {
+            src_x: 960.0,
+            src_y: 540.0,
+            base_size_src_px: 32.0,
+            scale: 1.0,
+            alpha: 1.0,
+            keep_size_constant_on_zoom: true,
+            ..Default::default()
+        };
+        let u1 = compute_compositor_uniforms(CompositorParams {
+            zoom_scale: 1.0,
+            cursor: base_cursor,
+            ..Default::default()
+        });
+        let u2_const = compute_compositor_uniforms(CompositorParams {
+            zoom_scale: 2.0,
+            cursor: base_cursor,
+            ..Default::default()
+        });
+        let u2_scaled = compute_compositor_uniforms(CompositorParams {
+            zoom_scale: 2.0,
+            cursor: CursorOverlayParams {
+                keep_size_constant_on_zoom: false,
+                ..base_cursor
+            },
+            ..Default::default()
+        });
+        assert!((u1.cursor_rect[2] - u2_const.cursor_rect[2]).abs() < 1e-4);
+        assert!((u2_scaled.cursor_rect[2] - u1.cursor_rect[2] * 2.0).abs() < 1e-3);
     }
 
     #[test]
@@ -689,6 +803,7 @@ mod tests {
                 hotspot_norm_y: 4.0 / 32.0,
                 uv_rect: [0.0, 0.0, 0.25, 0.33],
                 is_premultiplied: true,
+                ..Default::default()
             },
             is_static: true,
             max_mip: 11,

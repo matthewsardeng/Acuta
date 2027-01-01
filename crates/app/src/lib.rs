@@ -137,6 +137,7 @@ pub fn run() {
             commands::start_recording,
             commands::pause_recording,
             commands::resume_recording,
+            commands::mark_zoom_moment,
             commands::stop_recording,
             commands::get_recording_status,
             commands::set_debug_stats_overlay,

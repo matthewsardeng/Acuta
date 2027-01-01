@@ -236,8 +236,10 @@ export function CaptureBar() {
           session.setEditingHotkey("none");
           if (slot === "record") {
             void session.saveSettings({ global_hotkey: parsed });
-          } else {
+          } else if (slot === "pause") {
             void session.saveSettings({ pause_hotkey: parsed });
+          } else {
+            void session.saveSettings({ zoom_mark_hotkey: parsed });
           }
         }
         return;
@@ -616,6 +618,7 @@ export function CaptureBar() {
               void session.saveSettings({ countdown_seconds: secs })
             }
             onSelectQuality={session.setQualityMode}
+            onSelectTheme={(theme) => void session.saveSettings({ theme })}
             onToggleEditingHotkey={(slot) =>
               session.setEditingHotkey((curr) =>
                 curr === slot ? "none" : slot,

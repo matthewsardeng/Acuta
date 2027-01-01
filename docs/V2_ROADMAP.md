@@ -1,0 +1,61 @@
+# Acuta 2.0 Master Roadmap
+
+Acuta 2.0 closes every feature gap with Recordly 2.0 while amplifying what makes Acuta structurally superior: native Rust + Tauri 2 + SolidJS footprint, mathematically lossless no-blur zoom (`Z_max`), bit-exact preview/export parity via shared `motion-core` and WGSL shaders, strict monochrome precision-instrument design, and 100% free offline GPL-3.0 operation with zero accounts, zero paywalls, and zero plain keystroke logging.
+
+## Core Advantages to Preserve
+
+- **Native performance:** Rust + Tauri 2 + SolidJS instead of Electron + React, keeping idle RAM low and timeline scrubbing smooth.
+- **No-Blur Zoom (`Z_max`):** Single composed WGSL transform matrix with regime-based Catmull-Rom downsampling, 1:1 point sampling, and opt-in FSR 1 EASU/RCAS upscaling.
+- **Bit-exact parity:** Identical 1 kHz baked `motion-core` tracks (native + WASM) and shared WGSL compositor passes across WebGPU preview and native `wgpu` export.
+- **Privacy and licensing:** Offline-first, GPL-3.0, zero telemetry, zero cloud lock-in, and zero keystroke text capture.
+
+## Execution Waves
+
+### Wave 1: Studio Core
+
+#### M1: Pro Cursor Physics, Multi-Style SDF Click Effects, Live Zoom Markers, Monochrome Light Theme
+- **Motion presets:** Rapid, Smooth, Gentle, and Off cursor motion presets built on Acuta's zero-phase forward-backward spring solver.
+- **Cursor dynamics:** Velocity-coupled directional sway, configurable click bounce, loop-cursor return blend for looping clips/GIFs, constant-size cursor on zoom toggle, and directional velocity-based motion blur rendered identically in WebGPU preview and native `wgpu` export.
+- **Multi-style analytic SDF click effects:** Ripple, Double Ring, Spotlight, and Burst with custom color swatches and color picker.
+- **Live zoom markers:** Global hotkey (`Ctrl+Alt+Z` on Windows/Linux, `Cmd+Option+Z` on macOS) and Recording Pill button emitting `MarkerKind::ZoomMark` into `telemetry.bin`, consumed deterministically by auto-zoom and shown on the timeline.
+- **Monochrome Light Theme:** Pure high-contrast `:root[data-theme="light"]` token set alongside dark mode and System preference, backed by automated WCAG 2.1 AA contrast tests.
+
+#### M2: Framing and Canvas Superpowers
+- **Aspect-ratio presets:** 16:9, 9:16, 1:1, 4:5, and 4:3 output presets.
+- **Pixel-exact interactive crop:** Fold crop bounds directly into the single WGSL source-to-output transform matrix so `Z_max` remains mathematically lossless without double resampling.
+- **Per-side padding:** Independent top, right, bottom, and left padding controls.
+- **Wallpapers:** Curated monochrome/studio wallpaper presets and OS desktop wallpaper import.
+- **Analytic device frames:** Window, minimal browser chrome, and device frame overlays evaluated analytically in WGSL.
+
+#### M3: Timeline and Audio Intelligence
+- **Real peak waveforms:** Rust-computed audio peak envelopes rendered directly on timeline tracks for mic and system audio.
+- **Silence detection and auto-cut:** One-click pause/silence detection from separate mic/system tracks producing non-destructive `edits[]` cuts.
+- **Per-range speed ramps:** Non-destructive speed ranges with synchronized telemetry and audio `atempo` time-remapping.
+- **Multi-clip groundwork and modularization:** Split-clip primitives and decomposition of `EditorShell.tsx`, `ContextualInspector.tsx`, and `Timeline.tsx` into focused modules.
+
+#### M4: GPU Annotations and Privacy Redaction
+- **Analytic privacy masks:** WGSL blur and pixelate redaction regions pinned in source coordinates so masks track zooms cleanly.
+- **Vector callouts:** Arrows and crisp callout text boxes rendered consistently in preview and export.
+- **Timeline context menus:** Right-click and `Shift+F10` keyboard-accessible context menus for timeline items.
+
+### Wave 2: Webcam PiP and Shortcut Caps
+
+#### M5: Synchronized Webcam PiP and Modifier-Only Shortcut Cap HUD
+- **Hardware webcam overlay:** Synchronized PiP track supporting circle and rounded-rect masks, horizontal mirror, crop, draggable position, and auto-shrink or auto-dodge during zoom segments composited in `compositor.wgsl`.
+- **Privacy-safe shortcut cap HUD:** Displays modifier key combinations (such as `Ctrl+K` or `Cmd+Shift+P`) only, never plain typed text.
+
+### Wave 3: Offline Captions and Project Library Hub
+
+#### M6: On-Device Offline Captions
+- **Local speech-to-text:** Download-on-demand local transcription model running offline.
+- **Editable captions:** Word-level timing editing, animated burn-in styles, `.srt`/`.vtt` export, and transcript-assisted cut ranges.
+
+#### M7: Native Project Library Hub
+- **Project browser:** Thumbnail grid, search, sort, duplicate, rename, and relink missing recordings.
+- **External import:** Open existing MP4/MOV screen recordings directly in the editor.
+
+### Wave 4: Headless Rust `wgpu` CLI and Local MCP Server
+
+#### M8: Headless CLI and MCP Automation
+- **Headless renderer (`acuta render`):** Pure Rust `wgpu` export directly from `project.json` without booting a GUI or browser.
+- **Local MCP server (`acuta-mcp`):** Scripted recording, zoom-marking, framing, auto-zoom tuning, and export workflows for local agents.

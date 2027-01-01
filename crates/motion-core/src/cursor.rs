@@ -21,6 +21,9 @@ pub struct CursorBakeConfig {
     pub ripple_enabled: bool,
     pub ripple_duration_ms: u32,
     pub ripple_opacity: f32,
+    pub sway_strength: f32,
+    pub loop_cursor: bool,
+    pub loop_blend_ms: u32,
 }
 
 impl Default for CursorBakeConfig {
@@ -39,6 +42,9 @@ impl Default for CursorBakeConfig {
             ripple_enabled: true,
             ripple_duration_ms: 320,
             ripple_opacity: 0.45,
+            sway_strength: 0.0,
+            loop_cursor: false,
+            loop_blend_ms: 450,
         }
     }
 }
@@ -56,6 +62,9 @@ pub struct CursorMotionTracks {
     pub ripple_alpha: Vec<f32>,
     pub ripple_x: Vec<f32>,
     pub ripple_y: Vec<f32>,
+    pub cursor_sway_rad: Vec<f32>,
+    pub cursor_vel_x: Vec<f32>,
+    pub cursor_vel_y: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -71,6 +80,9 @@ pub struct BakedMotionSample {
     pub ripple_alpha: f32,
     pub ripple_x: f32,
     pub ripple_y: f32,
+    pub cursor_sway_rad: f32,
+    pub cursor_vel_x: f32,
+    pub cursor_vel_y: f32,
 }
 
 impl CursorMotionTracks {
@@ -87,6 +99,9 @@ impl CursorMotionTracks {
             ripple_alpha: vec![0.0; n],
             ripple_x: vec![0.0; n],
             ripple_y: vec![0.0; n],
+            cursor_sway_rad: vec![0.0; n],
+            cursor_vel_x: vec![0.0; n],
+            cursor_vel_y: vec![0.0; n],
         }
     }
 
@@ -115,6 +130,9 @@ impl CursorMotionTracks {
             ripple_alpha: self.ripple_alpha[idx],
             ripple_x: self.ripple_x[idx],
             ripple_y: self.ripple_y[idx],
+            cursor_sway_rad: self.cursor_sway_rad[idx],
+            cursor_vel_x: self.cursor_vel_x[idx],
+            cursor_vel_y: self.cursor_vel_y[idx],
         }
     }
 }
@@ -131,6 +149,9 @@ pub struct CursorMotionOutputs<'a> {
     pub ripple_alpha: &'a mut [f32],
     pub ripple_x: &'a mut [f32],
     pub ripple_y: &'a mut [f32],
+    pub cursor_sway_rad: &'a mut [f32],
+    pub cursor_vel_x: &'a mut [f32],
+    pub cursor_vel_y: &'a mut [f32],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -234,7 +255,10 @@ pub fn bake_cursor_motion_into(
         .min(out.ripple_progress.len())
         .min(out.ripple_alpha.len())
         .min(out.ripple_x.len())
-        .min(out.ripple_y.len());
+        .min(out.ripple_y.len())
+        .min(out.cursor_sway_rad.len())
+        .min(out.cursor_vel_x.len())
+        .min(out.cursor_vel_y.len());
     if n == 0 {
         return;
     }
@@ -300,6 +324,30 @@ pub fn bake_cursor_motion_into(
         out.cursor_x[ms] = cx;
         out.cursor_y[ms] = cy;
     }
+
+    if cfg.loop_cursor && n > 16 {
+        let blend_len = (cfg.loop_blend_ms as usize).clamp(1, (n / 4).max(1));
+        let start_x = out.cursor_x[0];
+        let start_y = out.cursor_y[0];
+        let denom = (blend_len - 1).max(1) as f32;
+        for k in 0..blend_len {
+            let ms = n - blend_len + k;
+            let u = (k as f32) / denom;
+            let w = smoothstep_f32(u);
+            out.cursor_x[ms] += (start_x - out.cursor_x[ms]) * w;
+            out.cursor_y[ms] += (start_y - out.cursor_y[ms]) * w;
+        }
+    }
+
+    let sway_spring = AnalyticalSpringStep::critically_damped(20.0, DT);
+    let sway_gain = cfg.sway_strength.clamp(0.0, 1.0);
+    let mut prev_cur_x = out.cursor_x[0];
+    let mut prev_cur_y = out.cursor_y[0];
+    let mut sm_dx = 0.0_f32;
+    let mut sm_dy = 0.0_f32;
+    let mut sway_rad = 0.0_f32;
+    let mut sway_v = 0.0_f32;
+    const VEL_ALPHA: f32 = 0.04;
 
     let mut cam_x = out.cursor_x[0];
     let mut cam_y = out.cursor_y[0];
@@ -394,6 +442,22 @@ pub fn bake_cursor_motion_into(
         (cam_y, cam_vy) = cam_spring.advance(cam_y, cam_vy, cam_ty);
         (zoom, zoom_v) = cam_spring.advance(zoom, zoom_v, cfg.target_zoom);
 
+        let inst_dx = cur_x - prev_cur_x;
+        let inst_dy = cur_y - prev_cur_y;
+        prev_cur_x = cur_x;
+        prev_cur_y = cur_y;
+        sm_dx += (inst_dx - sm_dx) * VEL_ALPHA;
+        sm_dy += (inst_dy - sm_dy) * VEL_ALPHA;
+        let vel_x = sm_dx * 16.666_666;
+        let vel_y = sm_dy * 16.666_666;
+        let out_sway = if sway_gain <= 1e-5 {
+            0.0
+        } else {
+            let raw_sway = (vel_x * 0.008 * sway_gain).clamp(-0.38, 0.38);
+            (sway_rad, sway_v) = sway_spring.advance(sway_rad, sway_v, raw_sway);
+            sway_rad.clamp(-0.38, 0.38)
+        };
+
         out.cursor_alpha[ms] = alpha;
         out.cursor_scale[ms] = scale;
         out.cam_cx[ms] = cam_x;
@@ -403,6 +467,9 @@ pub fn bake_cursor_motion_into(
         out.ripple_alpha[ms] = rip_alpha;
         out.ripple_x[ms] = rip_x;
         out.ripple_y[ms] = rip_y;
+        out.cursor_sway_rad[ms] = out_sway;
+        out.cursor_vel_x[ms] = vel_x;
+        out.cursor_vel_y[ms] = vel_y;
     }
 }
 
@@ -435,6 +502,9 @@ pub fn bake_cursor_motion(
         ripple_alpha: &mut tracks.ripple_alpha,
         ripple_x: &mut tracks.ripple_x,
         ripple_y: &mut tracks.ripple_y,
+        cursor_sway_rad: &mut tracks.cursor_sway_rad,
+        cursor_vel_x: &mut tracks.cursor_vel_x,
+        cursor_vel_y: &mut tracks.cursor_vel_y,
     };
     bake_cursor_motion_into(
         move_t_us,
@@ -481,6 +551,9 @@ pub fn cursor_tracks_bit_hash(tracks: &CursorMotionTracks) -> u64 {
         &tracks.ripple_alpha,
         &tracks.ripple_x,
         &tracks.ripple_y,
+        &tracks.cursor_sway_rad,
+        &tracks.cursor_vel_x,
+        &tracks.cursor_vel_y,
     ])
 }
 
@@ -593,6 +666,9 @@ pub fn generate_fuzz_case(seed: u32) -> FuzzMotionCase {
             ripple_enabled,
             ripple_duration_ms: 320,
             ripple_opacity: 0.45,
+            sway_strength: if (seed & 1) == 0 { 0.4 } else { 0.0 },
+            loop_cursor: seed.is_multiple_of(5),
+            loop_blend_ms: 450,
         },
     }
 }
@@ -638,5 +714,110 @@ mod zero_phase_tests {
             .copied()
             .fold(f32::NEG_INFINITY, f32::max);
         assert!(max_x <= 900.5, "unexpected overshoot: {max_x}");
+    }
+
+    #[test]
+    fn loop_cursor_returns_smoothly_to_start_position() {
+        let dur_ms = 2_000usize;
+        let tracks = bake_cursor_motion(
+            &[0u64, 500_000u64],
+            &[120.0f32, 980.0f32],
+            &[240.0f32, 640.0f32],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            dur_ms,
+            CursorBakeConfig {
+                loop_cursor: true,
+                loop_blend_ms: 450,
+                ..CursorBakeConfig::default()
+            },
+        );
+        assert!((tracks.cursor_x[dur_ms - 1] - tracks.cursor_x[0]).abs() < 1e-3);
+        assert!((tracks.cursor_y[dur_ms - 1] - tracks.cursor_y[0]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn cursor_sway_tracks_horizontal_velocity_and_stays_zero_when_disabled() {
+        let move_t = [0u64, 400_000u64, 800_000u64];
+        let move_x = [100.0f32, 1200.0f32, 1200.0f32];
+        let move_y = [300.0f32, 300.0f32, 300.0f32];
+
+        let disabled = bake_cursor_motion(
+            &move_t,
+            &move_x,
+            &move_y,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            1_200,
+            CursorBakeConfig {
+                sway_strength: 0.0,
+                ..CursorBakeConfig::default()
+            },
+        );
+        assert!(disabled.cursor_sway_rad.iter().all(|&a| a == 0.0));
+
+        let enabled = bake_cursor_motion(
+            &move_t,
+            &move_x,
+            &move_y,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            1_200,
+            CursorBakeConfig {
+                sway_strength: 0.75,
+                ..CursorBakeConfig::default()
+            },
+        );
+        let peak = enabled
+            .cursor_sway_rad
+            .iter()
+            .copied()
+            .fold(0.0_f32, |acc, v| acc.max(v.abs()));
+        assert!(peak > 0.01 && peak <= 0.38, "unexpected sway peak: {peak}");
+        assert!(enabled.cursor_vel_x.iter().any(|&v| v > 1.0));
+    }
+
+    #[test]
+    fn click_bounce_depth_tracks_configured_strength() {
+        let gentle = bake_cursor_motion(
+            &[0u64],
+            &[400.0],
+            &[300.0],
+            &[],
+            &[],
+            &[200_000u64],
+            &[400.0],
+            &[300.0],
+            600,
+            CursorBakeConfig {
+                click_scale_dip: 0.05,
+                ..CursorBakeConfig::default()
+            },
+        );
+        let strong = bake_cursor_motion(
+            &[0u64],
+            &[400.0],
+            &[300.0],
+            &[],
+            &[],
+            &[200_000u64],
+            &[400.0],
+            &[300.0],
+            600,
+            CursorBakeConfig {
+                click_scale_dip: 0.30,
+                ..CursorBakeConfig::default()
+            },
+        );
+        assert!(strong.cursor_scale[270] < gentle.cursor_scale[270]);
     }
 }

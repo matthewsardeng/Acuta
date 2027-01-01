@@ -45,13 +45,68 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
   });
 
   it("selects sqrt(2) size buckets cleanly across 1x, 2x, and 3x zoom and caches results", () => {
-    const px1x = computeEffectiveCursorPx(1920, 1080, 1920, 1080, 1.0, 0);
-    const px2x = computeEffectiveCursorPx(1920, 1080, 1920, 1080, 2.0, 0);
-    const px3x = computeEffectiveCursorPx(1920, 1080, 1920, 1080, 3.0, 0);
+    const px1x = computeEffectiveCursorPx(
+      1920,
+      1080,
+      1920,
+      1080,
+      1.0,
+      0,
+      32,
+      1.0,
+      false,
+    );
+    const px2x = computeEffectiveCursorPx(
+      1920,
+      1080,
+      1920,
+      1080,
+      2.0,
+      0,
+      32,
+      1.0,
+      false,
+    );
+    const px3x = computeEffectiveCursorPx(
+      1920,
+      1080,
+      1920,
+      1080,
+      3.0,
+      0,
+      32,
+      1.0,
+      false,
+    );
     expect(selectCursorBucketPx(px1x)).toBe(32);
     expect(selectCursorBucketPx(px2x)).toBe(64);
     expect(selectCursorBucketPx(px3x)).toBe(128);
     expect(atlasWasm.selectBucketPx(px3x)).toBe(128);
+
+    const const2x = computeEffectiveCursorPx(
+      1920,
+      1080,
+      1920,
+      1080,
+      2.0,
+      0,
+      32,
+      1.0,
+      true,
+    );
+    const const3x = computeEffectiveCursorPx(
+      1920,
+      1080,
+      1920,
+      1080,
+      3.0,
+      0,
+      32,
+      1.0,
+      true,
+    );
+    expect(selectCursorBucketPx(const2x)).toBe(32);
+    expect(selectCursorBucketPx(const3x)).toBe(32);
 
     const a1 = atlasWasm.getOrRasterizeAtlas(96);
     const a2 = atlasWasm.getOrRasterizeAtlas(100);

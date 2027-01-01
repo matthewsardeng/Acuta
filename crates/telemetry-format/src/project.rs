@@ -50,9 +50,29 @@ impl Default for IdleHideSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClickEffectStyle {
+    #[default]
+    Ripple,
+    DoubleRing,
+    Spotlight,
+    Burst,
+    #[serde(other)]
+    Unknown,
+}
+
+fn default_ripple_color() -> String {
+    "#FFFFFF".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RippleSettings {
     pub enabled: bool,
+    pub style: ClickEffectStyle,
+    #[serde(default = "default_ripple_color")]
+    pub color: String,
     pub radius: f64,
     pub duration_ms: u32,
     pub opacity: f64,
@@ -62,6 +82,8 @@ impl Default for RippleSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            style: ClickEffectStyle::Ripple,
+            color: default_ripple_color(),
             radius: 28.0,
             duration_ms: 320,
             opacity: 0.45,
@@ -69,11 +91,26 @@ impl Default for RippleSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+fn default_click_bounce() -> f64 {
+    0.12
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CursorSettings {
     pub renderer: CursorRenderer,
     pub size: f64,
+    #[serde(default = "default_true")]
+    pub keep_size_constant_on_zoom: bool,
+    pub sway_strength: f64,
+    #[serde(default = "default_click_bounce")]
+    pub click_bounce_strength: f64,
+    pub motion_blur_strength: f64,
+    pub loop_cursor: bool,
     pub spring: SpringSettings,
     pub idle_hide: IdleHideSettings,
     pub ripple: RippleSettings,
@@ -84,6 +121,11 @@ impl Default for CursorSettings {
         Self {
             renderer: CursorRenderer::Vector,
             size: 1.0,
+            keep_size_constant_on_zoom: true,
+            sway_strength: 0.0,
+            click_bounce_strength: default_click_bounce(),
+            motion_blur_strength: 0.0,
+            loop_cursor: false,
             spring: SpringSettings::default(),
             idle_hide: IdleHideSettings::default(),
             ripple: RippleSettings::default(),
@@ -97,6 +139,8 @@ pub struct AutoZoomTriggers {
     pub click: bool,
     pub focus: bool,
     pub caret: bool,
+    #[serde(default = "default_true")]
+    pub zoom_mark: bool,
 }
 
 impl Default for AutoZoomTriggers {
@@ -105,6 +149,7 @@ impl Default for AutoZoomTriggers {
             click: true,
             focus: true,
             caret: true,
+            zoom_mark: true,
         }
     }
 }
@@ -538,5 +583,50 @@ mod tests {
 
         let ids: Vec<&str> = zoom.segments.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, vec!["auto-new", "auto-edited", "manual"]);
+    }
+
+    #[test]
+    fn v1_1_project_loads_v2_cursor_and_zoom_mark_defaults() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "recording_path": "rec_v1",
+            "cursor": {
+                "renderer": "vector",
+                "size": 1.25,
+                "ripple": {
+                    "enabled": true,
+                    "radius": 32.0,
+                    "duration_ms": 300,
+                    "opacity": 0.5
+                }
+            },
+            "zoom": {
+                "auto": {
+                    "triggers": { "click": true, "focus": false, "caret": true }
+                }
+            }
+        }"#;
+        let parsed: ProjectFile = serde_json::from_str(legacy_json).expect("parse v1.1 project");
+        assert!(parsed.cursor.keep_size_constant_on_zoom);
+        assert_eq!(parsed.cursor.sway_strength, 0.0);
+        assert_eq!(parsed.cursor.click_bounce_strength, 0.12);
+        assert_eq!(parsed.cursor.motion_blur_strength, 0.0);
+        assert!(!parsed.cursor.loop_cursor);
+        assert_eq!(parsed.cursor.ripple.style, ClickEffectStyle::Ripple);
+        assert_eq!(parsed.cursor.ripple.color, "#FFFFFF");
+        assert!(parsed.zoom.auto.triggers.zoom_mark);
+
+        let mut v2 = parsed;
+        v2.cursor.keep_size_constant_on_zoom = false;
+        v2.cursor.sway_strength = 0.65;
+        v2.cursor.click_bounce_strength = 0.25;
+        v2.cursor.motion_blur_strength = 0.4;
+        v2.cursor.loop_cursor = true;
+        v2.cursor.ripple.style = ClickEffectStyle::Burst;
+        v2.cursor.ripple.color = "#D92626".to_string();
+        v2.zoom.auto.triggers.zoom_mark = false;
+        let json = serde_json::to_string(&v2).expect("serialize v2");
+        let round: ProjectFile = serde_json::from_str(&json).expect("parse v2");
+        assert_eq!(round, v2);
     }
 }

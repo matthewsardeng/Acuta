@@ -15,12 +15,17 @@ export interface CanvasFallbackFrameParams {
     yNorm: number;
     visible: boolean;
     scale: number;
+    swayRad?: number;
+    keepSizeConstantOnZoom?: boolean;
   };
   ripple?: {
     xNorm: number;
     yNorm: number;
     radiusPx: number;
     alpha: number;
+    color?: string;
+    style?: "ripple" | "double_ring" | "spotlight" | "burst" | "unknown";
+    progress?: number;
   };
 }
 
@@ -111,11 +116,55 @@ export function renderCanvasFallbackFrame(
       drawX + ((params.ripple.xNorm * video.videoWidth - sx) / cropW) * drawW;
     const ry =
       drawY + ((params.ripple.yNorm * video.videoHeight - sy) / cropH) * drawH;
-    ctx.beginPath();
-    ctx.arc(rx, ry, Math.max(1, params.ripple.radiusPx), 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(242, 97, 97, ${Math.min(1, params.ripple.alpha)})`;
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
+    const radius = Math.max(1, params.ripple.radiusPx);
+    const alpha = Math.min(1, params.ripple.alpha);
+    const baseColor = params.ripple.color || "#FFFFFF";
+    const style = params.ripple.style ?? "ripple";
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (style === "spotlight") {
+      ctx.beginPath();
+      ctx.arc(rx, ry, radius, 0, Math.PI * 2);
+      ctx.fillStyle = baseColor;
+      ctx.globalAlpha = alpha * 0.35;
+      ctx.fill();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = baseColor;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else if (style === "burst") {
+      ctx.strokeStyle = baseColor;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = "round";
+      for (let i = 0; i < 8; i += 1) {
+        const a = (i * Math.PI) / 4;
+        ctx.beginPath();
+        ctx.moveTo(
+          rx + Math.cos(a) * radius * 0.45,
+          ry + Math.sin(a) * radius * 0.45,
+        );
+        ctx.lineTo(
+          rx + Math.cos(a) * radius * 1.05,
+          ry + Math.sin(a) * radius * 1.05,
+        );
+        ctx.stroke();
+      }
+    } else {
+      ctx.beginPath();
+      ctx.arc(rx, ry, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = baseColor;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      if (style === "double_ring") {
+        ctx.globalAlpha =
+          alpha * 0.7 * Math.min(1, (params.ripple.progress ?? 1) * 1.4);
+        ctx.beginPath();
+        ctx.arc(rx, ry, radius * 0.62, 0, Math.PI * 2);
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   if (params.cursor?.visible) {
@@ -123,9 +172,13 @@ export function renderCanvasFallbackFrame(
       drawX + ((params.cursor.xNorm * video.videoWidth - sx) / cropW) * drawW;
     const py =
       drawY + ((params.cursor.yNorm * video.videoHeight - sy) / cropH) * drawH;
-    const s = Math.max(0.5, params.cursor.scale);
+    const zoomScale = params.cursor.keepSizeConstantOnZoom === false ? zoom : 1;
+    const s = Math.max(0.5, params.cursor.scale) * zoomScale;
     ctx.save();
     ctx.translate(px, py);
+    if (params.cursor.swayRad) {
+      ctx.rotate(params.cursor.swayRad);
+    }
     ctx.scale(s, s);
     ctx.beginPath();
     ctx.moveTo(0, 0);

@@ -288,6 +288,20 @@ pub(crate) async fn resume_recording(app: AppHandle) -> Result<RecordingStatusPa
 }
 
 #[tauri::command]
+pub(crate) fn mark_zoom_moment(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<u64, String> {
+    let elapsed_us = state.recorder.mark_zoom_moment()?;
+    let elapsed_ms = elapsed_us / 1_000;
+    let _ = app.emit(
+        "recording-zoom-marked",
+        serde_json::json!({ "elapsed_ms": elapsed_ms }),
+    );
+    Ok(elapsed_ms)
+}
+
+#[tauri::command]
 pub(crate) async fn stop_recording(app: AppHandle) -> Result<CompletedRecording, String> {
     run_blocking("stop recording", move || stop_recording_blocking(&app)).await
 }

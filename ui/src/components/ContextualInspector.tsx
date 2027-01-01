@@ -15,13 +15,26 @@ import type {
 } from "../editorModel";
 import type {
   AutoZoomSettings,
+  ClickEffectStyle,
   EasingCurve,
   FrameBackground,
   ProjectFile,
   ZoomSegment,
 } from "../ipc";
-import { smoothnessToSpring, springToSmoothness } from "../motionCoreWasm";
+import {
+  CURSOR_MOTION_PRESETS,
+  smoothnessToSpring,
+  springToSmoothness,
+} from "../motionCoreWasm";
 import type { BakedMotionTracks } from "../motionCoreWasm";
+
+const CLICK_EFFECT_SWATCHES = [
+  "#FFFFFF",
+  "#111214",
+  "#D92626",
+  "#2563EB",
+  "#059669",
+] as const;
 import {
   computeDeletedRanges,
   getClipTrimBounds,
@@ -268,6 +281,24 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                         }
                       />
                       <span>Trigger on text caret</span>
+                    </label>
+                    <label class="inspector-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={p().zoom.auto.triggers.zoom_mark !== false}
+                        onChange={(e) =>
+                          props.onApplyAutoZoom(
+                            {
+                              triggers: {
+                                ...p().zoom.auto.triggers,
+                                zoom_mark: e.currentTarget.checked,
+                              },
+                            },
+                            "Auto-zoom mark trigger",
+                          )
+                        }
+                      />
+                      <span>Trigger on zoom marks (Ctrl+Alt+Z)</span>
                     </label>
                     <label class="inspector-field">
                       <span class="tabular-nums">
@@ -879,6 +910,48 @@ export function ContextualInspector(props: ContextualInspectorProps) {
             <Match when={activePanel() === "cursor"}>
               <div class="inspector-section" data-panel="cursor">
                 <h2 class="inspector-section__title">Cursor</h2>
+                <fieldset
+                  class="settings-segment"
+                  aria-label="Cursor motion preset"
+                >
+                  <For each={CURSOR_MOTION_PRESETS}>
+                    {(preset) => {
+                      const active = () =>
+                        Math.round(p().cursor.spring.stiffness) ===
+                          preset.stiffness &&
+                        Math.abs(
+                          (p().cursor.sway_strength ?? 0) - preset.swayStrength,
+                        ) < 0.02;
+                      return (
+                        <button
+                          type="button"
+                          class="settings-segment__btn"
+                          aria-pressed={active()}
+                          onClick={() =>
+                            props.onDispatch(
+                              updateCursorCommand(
+                                {
+                                  spring: {
+                                    stiffness: preset.stiffness,
+                                    damping: preset.damping,
+                                  },
+                                  sway_strength: preset.swayStrength,
+                                  click_bounce_strength:
+                                    preset.clickBounceStrength,
+                                  motion_blur_strength:
+                                    preset.motionBlurStrength,
+                                },
+                                `Cursor preset: ${preset.label}`,
+                              ),
+                            )
+                          }
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    }}
+                  </For>
+                </fieldset>
                 <label class="inspector-field">
                   <span>Renderer</span>
                   <select
@@ -944,6 +1017,112 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                         ),
                       );
                     }}
+                  />
+                </label>
+                <label class="inspector-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={p().cursor.keep_size_constant_on_zoom !== false}
+                    onChange={(e) =>
+                      props.onDispatch(
+                        updateCursorCommand(
+                          {
+                            keep_size_constant_on_zoom: e.currentTarget.checked,
+                          },
+                          "Constant cursor size on zoom",
+                        ),
+                      )
+                    }
+                  />
+                  <span>Keep size constant on zoom</span>
+                </label>
+                <label class="inspector-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(p().cursor.loop_cursor)}
+                    onChange={(e) =>
+                      props.onDispatch(
+                        updateCursorCommand(
+                          { loop_cursor: e.currentTarget.checked },
+                          "Loop cursor return",
+                        ),
+                      )
+                    }
+                  />
+                  <span>Loop cursor for GIF / loop</span>
+                </label>
+                <label class="inspector-field">
+                  <span class="tabular-nums">
+                    Sway ({Math.round((p().cursor.sway_strength ?? 0) * 100)}%)
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={p().cursor.sway_strength ?? 0}
+                    onInput={(e) =>
+                      props.onDispatch(
+                        updateCursorCommand(
+                          { sway_strength: Number(e.currentTarget.value) },
+                          "Cursor sway",
+                          "cursor.sway",
+                        ),
+                      )
+                    }
+                  />
+                </label>
+                <label class="inspector-field">
+                  <span class="tabular-nums">
+                    Click bounce (
+                    {Math.round(
+                      (p().cursor.click_bounce_strength ?? 0.12) * 100,
+                    )}
+                    %)
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.5}
+                    step={0.02}
+                    value={p().cursor.click_bounce_strength ?? 0.12}
+                    onInput={(e) =>
+                      props.onDispatch(
+                        updateCursorCommand(
+                          {
+                            click_bounce_strength: Number(
+                              e.currentTarget.value,
+                            ),
+                          },
+                          "Click bounce",
+                          "cursor.click_bounce",
+                        ),
+                      )
+                    }
+                  />
+                </label>
+                <label class="inspector-field">
+                  <span class="tabular-nums">
+                    Motion blur (
+                    {Math.round((p().cursor.motion_blur_strength ?? 0) * 100)}%)
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={p().cursor.motion_blur_strength ?? 0}
+                    onInput={(e) =>
+                      props.onDispatch(
+                        updateCursorCommand(
+                          {
+                            motion_blur_strength: Number(e.currentTarget.value),
+                          },
+                          "Cursor motion blur",
+                          "cursor.motion_blur",
+                        ),
+                      )
+                    }
                   />
                 </label>
                 <button
@@ -1117,9 +1296,88 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                           )
                         }
                       />
-                      <span>Show click ripple</span>
+                      <span>Show click effect</span>
                     </label>
                     <Show when={p().cursor.ripple.enabled}>
+                      <label class="inspector-field">
+                        <span>Style</span>
+                        <select
+                          value={p().cursor.ripple.style ?? "ripple"}
+                          onChange={(e) =>
+                            props.onDispatch(
+                              updateCursorCommand(
+                                {
+                                  ripple: {
+                                    ...p().cursor.ripple,
+                                    style: e.currentTarget
+                                      .value as ClickEffectStyle,
+                                  },
+                                },
+                                "Click effect style",
+                              ),
+                            )
+                          }
+                        >
+                          <option value="ripple">Ripple</option>
+                          <option value="double_ring">Double Ring</option>
+                          <option value="spotlight">Spotlight</option>
+                          <option value="burst">Burst</option>
+                        </select>
+                      </label>
+                      <div
+                        class="inspector-swatches"
+                        role="group"
+                        aria-label="Click effect color"
+                      >
+                        <For each={CLICK_EFFECT_SWATCHES}>
+                          {(hex) => (
+                            <button
+                              type="button"
+                              class="inspector-swatch"
+                              aria-label={`Click effect color ${hex}`}
+                              aria-pressed={
+                                (
+                                  p().cursor.ripple.color ?? "#FFFFFF"
+                                ).toUpperCase() === hex.toUpperCase()
+                              }
+                              style={{ background: hex }}
+                              onClick={() =>
+                                props.onDispatch(
+                                  updateCursorCommand(
+                                    {
+                                      ripple: {
+                                        ...p().cursor.ripple,
+                                        color: hex,
+                                      },
+                                    },
+                                    "Click effect color",
+                                  ),
+                                )
+                              }
+                            />
+                          )}
+                        </For>
+                        <input
+                          type="color"
+                          class="inspector-swatch-picker"
+                          aria-label="Custom click effect color"
+                          value={p().cursor.ripple.color ?? "#FFFFFF"}
+                          onInput={(e) =>
+                            props.onDispatch(
+                              updateCursorCommand(
+                                {
+                                  ripple: {
+                                    ...p().cursor.ripple,
+                                    color: e.currentTarget.value,
+                                  },
+                                },
+                                "Click effect color",
+                                "cursor.ripple.color",
+                              ),
+                            )
+                          }
+                        />
+                      </div>
                       <div class="inspector-field-grid">
                         <label class="inspector-field">
                           <span>Radius (px)</span>

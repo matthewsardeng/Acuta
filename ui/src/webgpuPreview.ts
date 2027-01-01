@@ -92,9 +92,31 @@ const GPU_TEX_RENDER_ATTACHMENT = 0x10;
 const GPU_BUF_UNIFORM = 0x40;
 const GPU_BUF_COPY_DST = 0x08;
 
-export const COMPOSITOR_UNIFORMS_BYTE_SIZE = 256;
+export const COMPOSITOR_UNIFORMS_BYTE_SIZE = 288;
 export const DEFAULT_RCAS_SHARPNESS = 0.35;
 export const ONE_TO_ONE_EPSILON = 1e-4;
+
+export type ClickEffectStyle =
+  | "ripple"
+  | "double_ring"
+  | "spotlight"
+  | "burst"
+  | "unknown";
+
+export function clickEffectStyleToFloat(
+  style: ClickEffectStyle | undefined,
+): number {
+  switch (style) {
+    case "double_ring":
+      return 1.0;
+    case "spotlight":
+      return 2.0;
+    case "burst":
+      return 3.0;
+    default:
+      return 0.0;
+  }
+}
 
 export type UpscaleMode = "catmull_rom" | "fsr1_easu" | "fsr1_easu_rcas";
 
@@ -121,6 +143,11 @@ export interface CompositorCursorInput {
   hotspotNormY: number;
   uvRect: readonly [number, number, number, number];
   isPremultiplied?: boolean;
+  keepSizeConstantOnZoom?: boolean;
+  swayRad?: number;
+  velSrcX?: number;
+  velSrcY?: number;
+  motionBlurStrength?: number;
 
   textureKey?: string;
   textureWidth?: number;
@@ -133,6 +160,9 @@ export interface CompositorRippleInput {
   srcY: number;
   radiusSrcPx: number;
   alpha: number;
+  style?: ClickEffectStyle;
+  color?: string;
+  progress?: number;
 }
 
 export interface CompositorFrameParams {
@@ -273,6 +303,7 @@ export function computeEffectiveCursorPx(
   paddingPx = 0,
   baseSizeSrcPx = VECTOR_CURSOR_VIEWBOX_PX,
   cursorScale = 1.0,
+  keepSizeConstantOnZoom = true,
 ): number {
   const safeSrcW = Math.max(1, srcW);
   const safeSrcH = Math.max(1, srcH);
@@ -292,8 +323,9 @@ export function computeEffectiveCursorPx(
     Math.max(1, Math.round(safeSrcH * fitScale)),
   );
   const safeZoom = Number.isFinite(zoomScale) ? Math.max(1.0, zoomScale) : 1.0;
-  const sx = safeSrcW / safeZoom / contentW;
-  const sy = safeSrcH / safeZoom / contentH;
+  const effZoom = keepSizeConstantOnZoom ? 1.0 : safeZoom;
+  const sx = safeSrcW / effZoom / contentW;
+  const sy = safeSrcH / effZoom / contentH;
   const srcSize = Math.max(0, baseSizeSrcPx) * Math.max(0, cursorScale);
   return Math.max(srcSize / Math.max(1e-6, sx), srcSize / Math.max(1e-6, sy));
 }
@@ -431,34 +463,55 @@ export function computeCompositorUniforms(
   let cursorUv: readonly [number, number, number, number] = [0, 0, 1, 1];
   let cursorAlpha = 0;
   let cursorPremul = 1;
+  let cursorSway = 0;
+  let cursorBlur = 0;
+  let cursorVelOutX = 0;
+  let cursorVelOutY = 0;
   if (extras?.cursor && extras.cursor.alpha > 1e-4) {
     const c = extras.cursor;
     const outX = (c.srcX - tx) * invSx;
     const outY = (c.srcY - ty) * invSy;
     const basePx = Math.max(0, c.baseSizeSrcPx ?? VECTOR_CURSOR_VIEWBOX_PX);
     const sizeSrc = basePx * Math.max(0, c.scale);
-    cursorDrawW = sizeSrc * invSx;
-    cursorDrawH = sizeSrc * invSy;
+    const constantOnZoom = c.keepSizeConstantOnZoom !== false;
+    cursorDrawW = constantOnZoom
+      ? sizeSrc * (contentW / safeSrcW)
+      : sizeSrc * invSx;
+    cursorDrawH = constantOnZoom
+      ? sizeSrc * (contentH / safeSrcH)
+      : sizeSrc * invSy;
     cursorDrawX = outX - c.hotspotNormX * cursorDrawW;
     cursorDrawY = outY - c.hotspotNormY * cursorDrawH;
     cursorUv = c.uvRect;
     cursorAlpha = Math.min(1, Math.max(0, c.alpha));
     cursorPremul = c.isPremultiplied === false ? 0 : 1;
+    cursorSway = Math.max(-0.5, Math.min(0.5, c.swayRad ?? 0));
+    cursorBlur = Math.max(0, Math.min(1, c.motionBlurStrength ?? 0));
+    cursorVelOutX = (c.velSrcX ?? 0) * invSx;
+    cursorVelOutY = (c.velSrcY ?? 0) * invSy;
   }
 
   let rippleOutX = 0;
   let rippleOutY = 0;
   let rippleRadiusOut = 0;
   let rippleAlpha = 0;
+  let rippleColorLin: [number, number, number] = [1, 1, 1];
+  let rippleStyle = 0;
+  let rippleProgress = 0;
   if (extras?.ripple && extras.ripple.alpha > 1e-4) {
     rippleOutX = (extras.ripple.srcX - tx) * invSx;
     rippleOutY = (extras.ripple.srcY - ty) * invSy;
     rippleRadiusOut =
       Math.max(0, extras.ripple.radiusSrcPx) * 0.5 * (invSx + invSy);
     rippleAlpha = Math.min(1, Math.max(0, extras.ripple.alpha));
+    rippleColorLin = extras.ripple.color
+      ? parseHexColorLinear(extras.ripple.color)
+      : [1, 1, 1];
+    rippleStyle = clickEffectStyleToFloat(extras.ripple.style);
+    rippleProgress = Math.max(0, Math.min(1, extras.ripple.progress ?? 0));
   }
 
-  const out = outBuf && outBuf.length >= 64 ? outBuf : new Float32Array(64);
+  const out = outBuf && outBuf.length >= 72 ? outBuf : new Float32Array(72);
   out[0] = safeSrcW;
   out[1] = safeSrcH;
   out[2] = safeOutW;
@@ -528,13 +581,23 @@ export function computeCompositorUniforms(
 
   out[56] = cursorAlpha;
   out[57] = cursorPremul;
-  out[58] = 0.0;
-  out[59] = 0.0;
+  out[58] = cursorSway;
+  out[59] = cursorBlur;
 
   out[60] = rippleOutX;
   out[61] = rippleOutY;
   out[62] = rippleRadiusOut;
   out[63] = rippleAlpha;
+
+  out[64] = rippleColorLin[0];
+  out[65] = rippleColorLin[1];
+  out[66] = rippleColorLin[2];
+  out[67] = rippleStyle;
+
+  out[68] = cursorVelOutX;
+  out[69] = cursorVelOutY;
+  out[70] = rippleProgress;
+  out[71] = 0.0;
   return out;
 }
 
@@ -557,7 +620,7 @@ export class WebGpuPreviewRenderer {
   private linearSampler: unknown;
   private uniformBuf: GpuBufferLike;
 
-  private uniformScratch = new Float32Array(64);
+  private uniformScratch = new Float32Array(72);
   private workingTex: GpuTextureLike | null = null;
   private workingFullView: GpuTextureViewLike | null = null;
   private workingMipViews: Array<GpuTextureViewLike> = [];

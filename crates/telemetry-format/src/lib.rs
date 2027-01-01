@@ -18,11 +18,11 @@ pub use manifest::{
     WindowManifest,
 };
 pub use project::{
-    AudioProjectSettings, AudioTracksSettings, AutoZoomSettings, AutoZoomTriggers, CursorRenderer,
-    CursorSettings, EasingCurve, EditRange, ExportSettings, FrameBackground, FrameSettings,
-    GradientStop, IdleHideSettings, MicAudioSettings, ProjectFile, RippleSettings, ShadowSettings,
-    SpringSettings, SystemAudioSettings, ZoomEase, ZoomSegment, ZoomSegmentOrigin, ZoomSettings,
-    ZoomTarget,
+    AudioProjectSettings, AudioTracksSettings, AutoZoomSettings, AutoZoomTriggers,
+    ClickEffectStyle, CursorRenderer, CursorSettings, EasingCurve, EditRange, ExportSettings,
+    FrameBackground, FrameSettings, GradientStop, IdleHideSettings, MicAudioSettings, ProjectFile,
+    RippleSettings, ShadowSettings, SpringSettings, SystemAudioSettings, ZoomEase, ZoomSegment,
+    ZoomSegmentOrigin, ZoomSettings, ZoomTarget,
 };
 pub use timeline::{
     derive_pointer_gestures, parse_hwnd_token, ActiveClickMarker, CaptureSpacePoint,

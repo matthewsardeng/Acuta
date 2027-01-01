@@ -54,6 +54,7 @@ export interface TimelineProps {
   edits: ReadonlyArray<EditRange>;
   zoomSegments: ReadonlyArray<ZoomSegment>;
   clickTimestampsUs: ReadonlyArray<number>;
+  zoomMarkTimestampsUs?: ReadonlyArray<number>;
   losslessZoomLimit: number;
   selection: EditorSelection;
   onSelect: (sel: EditorSelection) => void;
@@ -1030,6 +1031,22 @@ export function Timeline(props: TimelineProps) {
           </For>
 
           <div class="timeline-zoom-lane" aria-label="Zoom segments">
+            <For each={props.zoomMarkTimestampsUs ?? []}>
+              {(markUs) => (
+                <button
+                  type="button"
+                  class="timeline-zoom-mark-tick"
+                  style={{ left: `${usToPx(markUs)}px` }}
+                  aria-label={`Jump to zoom mark at ${formatTimecodeUs(markUs)}`}
+                  title={`Zoom mark · ${formatTimecodeUs(markUs)}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onSeek(markUs);
+                  }}
+                />
+              )}
+            </For>
             <For each={props.zoomSegments}>
               {(seg) => {
                 const leftPx = () => usToPx(seg.start_us);

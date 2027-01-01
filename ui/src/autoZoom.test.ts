@@ -377,4 +377,28 @@ describe("M3.5 Auto-Zoom & Camera Engine (native == WASM parity & ownership)", (
       `[motion-core M3.5 WASM bench] 1-min cursor+camera (10 segments) median=${medianMs.toFixed(2)}ms`,
     );
   });
+
+  it("generates auto-zoom segments from zoom_mark triggers independently of clicks", () => {
+    const auto: AutoZoomSettings = {
+      enabled: true,
+      triggers: { click: false, focus: false, caret: false, zoom_mark: true },
+      scale: 1.5,
+      hold_ms: 1000,
+      min_gap_ms: 400,
+      ease_in: { duration_ms: 350, curve: "ease_in_out" },
+      ease_out: { duration_ms: 350, curve: "ease_in_out" },
+      allow_upscaling: true,
+    };
+    const segs = wasm.generateAutoZoomSegments(
+      [{ tUs: 2_000_000, kind: "zoom_mark", x: 640, y: 360 }],
+      [],
+      8_000_000,
+      auto,
+      { width: 1920, height: 1080 },
+      { width: 1920, height: 1080 },
+    );
+    expect(segs).toHaveLength(1);
+    expect(segs[0].origin).toBe("auto");
+    expect(segs[0].target.kind).toBe("follow_cursor");
+  });
 });

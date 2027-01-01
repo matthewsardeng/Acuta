@@ -442,6 +442,27 @@ impl RecordingManager {
         self.set_paused(false)
     }
 
+    pub fn mark_zoom_moment(&self) -> Result<u64, String> {
+        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let session = guard
+            .as_ref()
+            .ok_or_else(|| "no active recording to mark zoom".to_string())?;
+        if session.paused_flag.load(Ordering::Acquire) {
+            return Err("cannot mark zoom while recording is paused".to_string());
+        }
+        let now_us = session.elapsed_us();
+        let active_us = session.timeline.active_duration_us(now_us);
+        if let Some(ref telemetry) = session.telemetry {
+            telemetry
+                .emit_marker(Marker {
+                    kind: MarkerKind::ZoomMark,
+                    metadata: BTreeMap::new(),
+                })
+                .map_err(|e| format!("failed to write zoom mark marker: {e}"))?;
+        }
+        Ok(active_us)
+    }
+
     pub fn stop(&self) -> Result<CompletedRecording, String> {
         let mut session = {
             let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());

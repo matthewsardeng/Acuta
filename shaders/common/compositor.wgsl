@@ -28,6 +28,10 @@ struct CompositorUniforms {
     cursor_style: vec4<f32>,
 
     ripple_params: vec4<f32>,
+
+    ripple_color: vec4<f32>,
+
+    cursor_motion: vec4<f32>,
 };
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -489,6 +493,63 @@ fn sample_content_linear(out_px: vec2<f32>) -> vec3<f32> {
     return sample_catmull_rom_9tap(src_pos / u.dims.xy, mip).rgb;
 }
 
+fn eval_click_effect(
+    p: vec2<f32>,
+    center: vec2<f32>,
+    radius: f32,
+    alpha: f32,
+    progress: f32,
+    style_code: f32,
+) -> f32 {
+    let rel = p - center;
+    let dist = length(rel);
+    if (style_code < 0.5) {
+        let ring_d = abs(dist - radius) - 1.35;
+        return clamp(0.5 - ring_d, 0.0, 1.0) * alpha;
+    }
+    if (style_code < 1.5) {
+        let outer_d = abs(dist - radius) - 1.35;
+        let outer = clamp(0.5 - outer_d, 0.0, 1.0);
+        let inner_r = radius * 0.62;
+        let inner_d = abs(dist - inner_r) - 1.1;
+        let inner_fade = clamp(progress * 1.4, 0.0, 1.0);
+        let inner = clamp(0.5 - inner_d, 0.0, 1.0) * 0.72 * inner_fade;
+        return max(outer, inner) * alpha;
+    }
+    if (style_code < 2.5) {
+        let disc = (1.0 - smoothstep(0.0, max(radius, 1.0), dist)) * 0.55;
+        let rim_d = abs(dist - radius) - 1.1;
+        let rim = clamp(0.5 - rim_d, 0.0, 1.0) * 0.85;
+        return max(disc, rim) * alpha;
+    }
+    let angle = atan2(rel.y, rel.x);
+    let sector = 0.78539816;
+    let local_a = angle - sector * floor((angle + 0.5 * sector) / sector);
+    let arc_dist = abs(local_a) * max(dist, 0.001);
+    let r_start = radius * 0.45;
+    let r_end = radius * 1.05;
+    let radial_in = smoothstep(r_start - 1.0, r_start + 0.5, dist) * (1.0 - smoothstep(r_end - 0.5, r_end + 1.0, dist));
+    let width_cov = clamp(0.5 - (arc_dist - 1.6), 0.0, 1.0);
+    return radial_in * width_cov * alpha;
+}
+
+fn sample_cursor_at(p: vec2<f32>, sway_rad: f32) -> vec4<f32> {
+    var sample_p = p;
+    if (abs(sway_rad) > 1e-4) {
+        let pivot = u.cursor_rect.xy + u.cursor_rect.zw * 0.5;
+        let rel = p - pivot;
+        let ca = cos(-sway_rad);
+        let sa = sin(-sway_rad);
+        sample_p = pivot + vec2<f32>(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
+    }
+    let local = (sample_p - u.cursor_rect.xy) / u.cursor_rect.zw;
+    if (local.x < 0.0 || local.y < 0.0 || local.x > 1.0 || local.y > 1.0) {
+        return vec4<f32>(0.0);
+    }
+    let atlas_uv = u.cursor_uv.xy + local * u.cursor_uv.zw;
+    return textureSampleLevel(cursor_tex, linear_sampler, atlas_uv, 0.0);
+}
+
 fn compose_framed_and_overlays(out_px: vec2<f32>, content_rgb: vec3<f32>, content_mask: f32) -> vec3<f32> {
     let p = out_px + 0.5;
     let c_min = u.content_rect.xy;
@@ -516,27 +577,41 @@ fn compose_framed_and_overlays(out_px: vec2<f32>, content_rgb: vec3<f32>, conten
 
     let ripple_alpha = u.ripple_params.w;
     if (ripple_alpha > 1e-4 && u.ripple_params.z > 0.5 && content_mask > 0.0) {
-        let dist = length(p - u.ripple_params.xy);
-        let ring_d = abs(dist - u.ripple_params.z) - 1.25;
-        let ring_cov = clamp(0.5 - ring_d, 0.0, 1.0) * ripple_alpha * content_mask;
-        color = mix(color, vec3<f32>(1.0, 1.0, 1.0), ring_cov);
+        let cov = eval_click_effect(
+            p,
+            u.ripple_params.xy,
+            u.ripple_params.z,
+            ripple_alpha,
+            u.cursor_motion.z,
+            u.ripple_color.w,
+        ) * content_mask;
+        color = mix(color, u.ripple_color.rgb, clamp(cov, 0.0, 1.0));
     }
 
     let cursor_alpha = u.cursor_style.x;
     if (cursor_alpha > 1e-4 && u.cursor_rect.z > 0.5 && u.cursor_rect.w > 0.5) {
-        let local = (p - u.cursor_rect.xy) / u.cursor_rect.zw;
-        if (local.x >= 0.0 && local.y >= 0.0 && local.x <= 1.0 && local.y <= 1.0) {
-            let atlas_uv = u.cursor_uv.xy + local * u.cursor_uv.zw;
-            let texel = textureSampleLevel(cursor_tex, linear_sampler, atlas_uv, 0.0);
-            if (texel.a > 1e-4) {
-                var srgb_rgb = texel.rgb;
-                if (u.cursor_style.y > 0.5) {
-                    srgb_rgb = clamp(texel.rgb / texel.a, vec3<f32>(0.0), vec3<f32>(1.0));
-                }
-                let lin_rgb = comp_srgb_to_linear(srgb_rgb);
-                let cov = clamp(texel.a * cursor_alpha, 0.0, 1.0);
-                color = mix(color, lin_rgb, cov);
+        let sway = u.cursor_style.z;
+        let blur = u.cursor_style.w;
+        let vel = u.cursor_motion.xy;
+        var texel = vec4<f32>(0.0);
+        if (blur > 1e-4 && length(vel) > 1.5) {
+            let span = vel * (blur * 0.65);
+            texel = texel + sample_cursor_at(p + span * -0.5, sway) * 0.12;
+            texel = texel + sample_cursor_at(p + span * -0.25, sway) * 0.22;
+            texel = texel + sample_cursor_at(p, sway) * 0.32;
+            texel = texel + sample_cursor_at(p + span * 0.25, sway) * 0.22;
+            texel = texel + sample_cursor_at(p + span * 0.5, sway) * 0.12;
+        } else {
+            texel = sample_cursor_at(p, sway);
+        }
+        if (texel.a > 1e-4) {
+            var srgb_rgb = texel.rgb;
+            if (u.cursor_style.y > 0.5) {
+                srgb_rgb = clamp(texel.rgb / texel.a, vec3<f32>(0.0), vec3<f32>(1.0));
             }
+            let lin_rgb = comp_srgb_to_linear(srgb_rgb);
+            let cov = clamp(texel.a * cursor_alpha, 0.0, 1.0);
+            color = mix(color, lin_rgb, cov);
         }
     }
 

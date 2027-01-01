@@ -11,10 +11,27 @@ pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+R";
 pub const DEFAULT_PAUSE_HOTKEY: &str = "Cmd+Shift+P";
 #[cfg(not(target_os = "macos"))]
 pub const DEFAULT_PAUSE_HOTKEY: &str = "Ctrl+Shift+P";
+#[cfg(target_os = "macos")]
+pub const DEFAULT_ZOOM_MARK_HOTKEY: &str = "Cmd+Option+Z";
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_ZOOM_MARK_HOTKEY: &str = "Ctrl+Alt+Z";
 pub const DEFAULT_COUNTDOWN_SECONDS: u8 = 0;
 
 fn default_pause_hotkey() -> String {
     DEFAULT_PAUSE_HOTKEY.to_string()
+}
+
+fn default_zoom_mark_hotkey() -> String {
+    DEFAULT_ZOOM_MARK_HOTKEY.to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Dark,
+    Light,
 }
 
 fn default_true() -> bool {
@@ -63,6 +80,10 @@ pub struct AppSettings {
     pub global_hotkey: String,
     #[serde(default = "default_pause_hotkey")]
     pub pause_hotkey: String,
+    #[serde(default = "default_zoom_mark_hotkey")]
+    pub zoom_mark_hotkey: String,
+    #[serde(default)]
+    pub theme: ThemePreference,
     pub countdown_seconds: u8,
     pub recordings_dir: String,
     #[serde(default)]
@@ -82,6 +103,8 @@ impl Default for AppSettings {
         Self {
             global_hotkey: DEFAULT_HOTKEY.to_string(),
             pause_hotkey: DEFAULT_PAUSE_HOTKEY.to_string(),
+            zoom_mark_hotkey: DEFAULT_ZOOM_MARK_HOTKEY.to_string(),
+            theme: ThemePreference::System,
             countdown_seconds: DEFAULT_COUNTDOWN_SECONDS,
             recordings_dir: default_recordings_dir().to_string_lossy().into_owned(),
             show_debug_stats: false,
@@ -110,6 +133,18 @@ impl AppSettings {
         }
         self.pause_hotkey = parsed_pause.canonical();
 
+        if self.zoom_mark_hotkey.trim().is_empty() {
+            self.zoom_mark_hotkey = DEFAULT_ZOOM_MARK_HOTKEY.to_string();
+        }
+        let parsed_zoom_mark = parse_hotkey(&self.zoom_mark_hotkey)?;
+        if parsed_zoom_mark == parsed_record || parsed_zoom_mark == parsed_pause {
+            return Err(format!(
+                "Mark Zoom hotkey '{}' conflicts with another recording hotkey",
+                parsed_zoom_mark.canonical()
+            ));
+        }
+        self.zoom_mark_hotkey = parsed_zoom_mark.canonical();
+
         self.countdown_seconds = match self.countdown_seconds {
             0 | 3 | 5 => self.countdown_seconds,
             other => {
@@ -135,6 +170,7 @@ impl AppSettings {
         Ok(HotkeyBindings {
             toggle_record: parse_hotkey(&self.global_hotkey)?,
             toggle_pause: parse_hotkey(&self.pause_hotkey)?,
+            mark_zoom: parse_hotkey(&self.zoom_mark_hotkey)?,
         })
     }
 
@@ -237,6 +273,7 @@ pub const MOD_NOREPEAT_BIT: u32 = 0x4000;
 pub enum HotkeyAction {
     ToggleRecord,
     TogglePause,
+    MarkZoom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,21 +286,30 @@ pub struct HotkeySpec {
 pub struct HotkeyBindings {
     pub toggle_record: HotkeySpec,
     pub toggle_pause: HotkeySpec,
+    pub mark_zoom: HotkeySpec,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HotkeyRegistrationReport {
     pub toggle_record_error: Option<String>,
     pub toggle_pause_error: Option<String>,
+    pub mark_zoom_error: Option<String>,
 }
 
 impl HotkeyRegistrationReport {
     pub fn combined_error(&self) -> Option<String> {
-        match (&self.toggle_record_error, &self.toggle_pause_error) {
-            (None, None) => None,
-            (Some(a), None) => Some(a.clone()),
-            (None, Some(b)) => Some(b.clone()),
-            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        let errs: Vec<&str> = [
+            self.toggle_record_error.as_deref(),
+            self.toggle_pause_error.as_deref(),
+            self.mark_zoom_error.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if errs.is_empty() {
+            None
+        } else {
+            Some(errs.join("; "))
         }
     }
 }
@@ -399,6 +445,14 @@ impl GlobalHotkeyManager {
                 bindings.toggle_record.canonical()
             ));
         }
+        if bindings.mark_zoom == bindings.toggle_record
+            || bindings.mark_zoom == bindings.toggle_pause
+        {
+            return Err(format!(
+                "Mark Zoom hotkey '{}' conflicts with another recording hotkey",
+                bindings.mark_zoom.canonical()
+            ));
+        }
         #[cfg(target_os = "windows")]
         {
             self.inner.rebind(bindings)
@@ -430,6 +484,7 @@ mod win_impl {
 
     const HOTKEY_ID_TOGGLE_RECORD: i32 = 0x5245;
     const HOTKEY_ID_TOGGLE_PAUSE: i32 = 0x5246;
+    const HOTKEY_ID_MARK_ZOOM: i32 = 0x5247;
     const WM_REBIND_HOTKEY: u32 = WM_APP + 1;
 
     struct RebindCommand {
@@ -468,6 +523,7 @@ mod win_impl {
 
                     let mut record_registered = false;
                     let mut pause_registered = false;
+                    let mut zoom_mark_registered = false;
                     let mut report = HotkeyRegistrationReport::default();
 
                     match register_spec(
@@ -488,6 +544,11 @@ mod win_impl {
                         Err(err) => report.toggle_pause_error = Some(err),
                     }
 
+                    match register_spec(HOTKEY_ID_MARK_ZOOM, "Mark Zoom", initial.mark_zoom) {
+                        Ok(()) => zoom_mark_registered = true,
+                        Err(err) => report.mark_zoom_error = Some(err),
+                    }
+
                     let _ = ready_tx.send((tid, report));
 
                     let mut current = initial;
@@ -503,6 +564,8 @@ mod win_impl {
                                     on_action(HotkeyAction::ToggleRecord);
                                 } else if id == HOTKEY_ID_TOGGLE_PAUSE {
                                     on_action(HotkeyAction::TogglePause);
+                                } else if id == HOTKEY_ID_MARK_ZOOM {
+                                    on_action(HotkeyAction::MarkZoom);
                                 }
                             }
                             WM_REBIND_HOTKEY => {
@@ -510,9 +573,11 @@ mod win_impl {
                                 if let Some(cmd) = cmd {
                                     let prev_record = record_registered;
                                     let prev_pause = pause_registered;
+                                    let prev_zoom = zoom_mark_registered;
 
                                     unregister_if(&mut record_registered, HOTKEY_ID_TOGGLE_RECORD);
                                     unregister_if(&mut pause_registered, HOTKEY_ID_TOGGLE_PAUSE);
+                                    unregister_if(&mut zoom_mark_registered, HOTKEY_ID_MARK_ZOOM);
 
                                     let rec_res = register_spec(
                                         HOTKEY_ID_TOGGLE_RECORD,
@@ -526,8 +591,14 @@ mod win_impl {
                                         cmd.bindings.toggle_pause,
                                     );
                                     pause_registered = pause_res.is_ok();
+                                    let zoom_res = register_spec(
+                                        HOTKEY_ID_MARK_ZOOM,
+                                        "Mark Zoom",
+                                        cmd.bindings.mark_zoom,
+                                    );
+                                    zoom_mark_registered = zoom_res.is_ok();
 
-                                    if rec_res.is_ok() && pause_res.is_ok() {
+                                    if rec_res.is_ok() && pause_res.is_ok() && zoom_res.is_ok() {
                                         current = cmd.bindings;
                                         let _ = cmd.reply.send(Ok(()));
                                     } else {
@@ -538,6 +609,10 @@ mod win_impl {
                                         unregister_if(
                                             &mut pause_registered,
                                             HOTKEY_ID_TOGGLE_PAUSE,
+                                        );
+                                        unregister_if(
+                                            &mut zoom_mark_registered,
+                                            HOTKEY_ID_MARK_ZOOM,
                                         );
                                         if prev_record {
                                             record_registered = register_spec(
@@ -555,7 +630,15 @@ mod win_impl {
                                             )
                                             .is_ok();
                                         }
-                                        let err = [rec_res.err(), pause_res.err()]
+                                        if prev_zoom {
+                                            zoom_mark_registered = register_spec(
+                                                HOTKEY_ID_MARK_ZOOM,
+                                                "Mark Zoom",
+                                                current.mark_zoom,
+                                            )
+                                            .is_ok();
+                                        }
+                                        let err = [rec_res.err(), pause_res.err(), zoom_res.err()]
                                             .into_iter()
                                             .flatten()
                                             .collect::<Vec<_>>()
@@ -570,6 +653,7 @@ mod win_impl {
 
                     unregister_if(&mut record_registered, HOTKEY_ID_TOGGLE_RECORD);
                     unregister_if(&mut pause_registered, HOTKEY_ID_TOGGLE_PAUSE);
+                    unregister_if(&mut zoom_mark_registered, HOTKEY_ID_MARK_ZOOM);
                 })
                 .map_err(|e| format!("failed to spawn hotkey thread: {e}"))?;
 
@@ -678,6 +762,8 @@ mod tests {
         let settings = AppSettings {
             global_hotkey: "shift+ctrl+f10".to_string(),
             pause_hotkey: "shift+ctrl+f9".to_string(),
+            zoom_mark_hotkey: "alt+ctrl+z".to_string(),
+            theme: ThemePreference::Light,
             countdown_seconds: 3,
             recordings_dir: tmp.parent().unwrap().to_string_lossy().into_owned(),
             show_debug_stats: true,
@@ -698,6 +784,8 @@ mod tests {
         .expect("sanitize settings");
         assert_eq!(settings.global_hotkey, "Ctrl+Shift+F10");
         assert_eq!(settings.pause_hotkey, "Ctrl+Shift+F9");
+        assert_eq!(settings.zoom_mark_hotkey, "Ctrl+Alt+Z");
+        assert_eq!(settings.theme, ThemePreference::Light);
         assert_eq!(
             settings.mic_device_id.as_deref(),
             Some("{0.0.1.00000000}.{mic-guid}")
@@ -720,6 +808,8 @@ mod tests {
             .expect("sanitize legacy settings");
         assert_eq!(legacy.mic_device_id, None);
         assert_eq!(legacy.system_device_id, None);
+        assert_eq!(legacy.zoom_mark_hotkey, DEFAULT_ZOOM_MARK_HOTKEY);
+        assert_eq!(legacy.theme, ThemePreference::System);
 
         let dup = AppSettings {
             global_hotkey: "Ctrl+Shift+F10".to_string(),
@@ -727,6 +817,14 @@ mod tests {
             ..AppSettings::default()
         };
         assert!(dup.sanitize().is_err());
+
+        let dup_zoom = AppSettings {
+            global_hotkey: "Ctrl+Shift+F10".to_string(),
+            pause_hotkey: "Ctrl+Shift+F9".to_string(),
+            zoom_mark_hotkey: "ctrl+shift+f10".to_string(),
+            ..AppSettings::default()
+        };
+        assert!(dup_zoom.sanitize().is_err());
     }
 
     #[cfg(target_os = "windows")]
@@ -735,6 +833,7 @@ mod tests {
         let initial = HotkeyBindings {
             toggle_record: parse_hotkey("Ctrl+Alt+Shift+F11").expect("initial record hotkey"),
             toggle_pause: parse_hotkey("Ctrl+Alt+Shift+F10").expect("initial pause hotkey"),
+            mark_zoom: parse_hotkey("Ctrl+Alt+Shift+F8").expect("initial zoom mark hotkey"),
         };
         let (mgr1, report1) =
             GlobalHotkeyManager::start(initial, |_| {}).expect("start first hotkey manager");
@@ -750,6 +849,7 @@ mod tests {
             let next = HotkeyBindings {
                 toggle_record: parse_hotkey("Ctrl+Alt+Shift+F12").expect("rebind record hotkey"),
                 toggle_pause: parse_hotkey("Ctrl+Alt+Shift+F9").expect("rebind pause hotkey"),
+                mark_zoom: parse_hotkey("Ctrl+Alt+Shift+F7").expect("rebind zoom mark hotkey"),
             };
             mgr1.rebind(next).expect("rebind should succeed");
         }

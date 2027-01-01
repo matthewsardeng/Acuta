@@ -29,6 +29,32 @@ export function RecordingPill(props: RecordingPillProps) {
   const [showStats, setShowStats] = createSignal(
     props.initialShowStats ?? false,
   );
+  const [zoomMarkedFlash, setZoomMarkedFlash] = createSignal(false);
+  let zoomFlashTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const triggerZoomFlash = () => {
+    setZoomMarkedFlash(true);
+    if (zoomFlashTimer) {
+      clearTimeout(zoomFlashTimer);
+    }
+    zoomFlashTimer = setTimeout(() => setZoomMarkedFlash(false), 1200);
+  };
+
+  const markZoom = async () => {
+    if (isPaused()) {
+      return;
+    }
+    if (!isTauriRuntime() || props.previewStatus) {
+      triggerZoomFlash();
+      return;
+    }
+    try {
+      await invokeCommand<number>("mark_zoom_moment");
+      triggerZoomFlash();
+    } catch {
+      /* best-effort zoom marker */
+    }
+  };
 
   const effectiveStatus = () => props.previewStatus ?? status();
 
@@ -150,10 +176,17 @@ export function RecordingPill(props: RecordingPillProps) {
       setShowStats(Boolean(visible));
     });
 
+    registerListener<{ elapsed_ms: number }>("recording-zoom-marked", () => {
+      triggerZoomFlash();
+    });
+
     onCleanup(() => {
       disposed = true;
       window.removeEventListener("keydown", onKeyDown);
       clearInterval(timer);
+      if (zoomFlashTimer) {
+        clearTimeout(zoomFlashTimer);
+      }
       for (const unlisten of unlisteners) {
         unlisten();
       }
@@ -212,13 +245,28 @@ export function RecordingPill(props: RecordingPillProps) {
           </Show>
         </span>
         <output class="sr-only" aria-live="polite">
-          {isPaused() ? "Recording paused" : "Recording active"}
+          {zoomMarkedFlash()
+            ? "Zoom marked"
+            : isPaused()
+              ? "Recording paused"
+              : "Recording active"}
           {(effectiveStatus().warnings?.length ?? 0) > 0
             ? ` - ${effectiveStatus().warnings?.join(" ")}`
             : ""}
         </output>
 
         <span class="capture-bar__divider" aria-hidden="true" />
+
+        <button
+          type="button"
+          class="bar-btn bar-btn--stats"
+          aria-label="Mark zoom moment"
+          title="Mark zoom moment (Ctrl+Alt+Z)"
+          disabled={isPaused() || busy()}
+          onClick={() => void markZoom()}
+        >
+          <span>{zoomMarkedFlash() ? "Marked" : "Mark"}</span>
+        </button>
 
         <button
           type="button"

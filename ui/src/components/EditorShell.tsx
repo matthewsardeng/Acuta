@@ -49,9 +49,16 @@ import type {
   ProjectFile,
   ProxyStatusEvent,
   RecordingFolderSummary,
+  SettingsResponse,
   TelemetryDebugSession,
   TelemetryTimelineData,
+  ThemePreference,
 } from "../ipc";
+import {
+  applyThemePreference,
+  cycleThemePreference,
+  formatThemeLabel,
+} from "../styles/theme";
 import { MotionWorkerClient } from "../motionClient";
 import {
   MotionCoreWasm,
@@ -620,6 +627,12 @@ export function EditorShell() {
                 hotspotNormY: bmp.hotspotNormY,
                 uvRect: [0, 0, 1, 1],
                 isPremultiplied: true,
+                keepSizeConstantOnZoom:
+                  p?.cursor.keep_size_constant_on_zoom !== false,
+                swayRad: sample.cursorSwayRad,
+                velSrcX: sample.cursorVelX,
+                velSrcY: sample.cursorVelY,
+                motionBlurStrength: p?.cursor.motion_blur_strength ?? 0,
                 textureKey: bmp.key,
                 textureWidth: bmp.width,
                 textureHeight: bmp.height,
@@ -635,6 +648,7 @@ export function EditorShell() {
                 paddingPx,
                 VECTOR_CURSOR_VIEWBOX_PX,
                 sample.cursorScale,
+                p?.cursor.keep_size_constant_on_zoom !== false,
               );
               const atlas = cursorAtlasWasm.getOrRasterizeAtlas(effPx);
               const slot = atlas.slots[activeShape.vectorKind];
@@ -648,6 +662,12 @@ export function EditorShell() {
                 hotspotNormY: slot.hotspotNormY,
                 uvRect: slot.uvRect,
                 isPremultiplied: true,
+                keepSizeConstantOnZoom:
+                  p?.cursor.keep_size_constant_on_zoom !== false,
+                swayRad: sample.cursorSwayRad,
+                velSrcX: sample.cursorVelX,
+                velSrcY: sample.cursorVelY,
+                motionBlurStrength: p?.cursor.motion_blur_strength ?? 0,
                 textureKey: `vec:${atlas.bucketPx}`,
                 textureWidth: atlas.width,
                 textureHeight: atlas.height,
@@ -666,6 +686,9 @@ export function EditorShell() {
                 p.cursor.ripple.radius * sample.rippleProgress,
               ),
               alpha: sample.rippleAlpha,
+              style: p.cursor.ripple.style ?? "ripple",
+              color: p.cursor.ripple.color ?? "#FFFFFF",
+              progress: sample.rippleProgress,
             };
           }
 
@@ -1566,6 +1589,46 @@ export function EditorShell() {
     });
   });
 
+  const [themePref, setThemePref] = createSignal<ThemePreference>("system");
+  const zoomMarkTimestampsUs = createMemo(() => {
+    const tl = telemetryTimeline();
+    if (!tl) {
+      return [];
+    }
+    return tl.markers
+      .filter((m) => m.marker.kind === "zoom_mark")
+      .map((m) => m.t_us);
+  });
+
+  const cycleTheme = async () => {
+    const next = cycleThemePreference(themePref());
+    setThemePref(next);
+    applyThemePreference(next);
+    if (!isTauriRuntime()) {
+      return;
+    }
+    try {
+      const current = await invokeCommand<SettingsResponse>("get_settings");
+      await invokeCommand("update_settings", {
+        next: { ...current.settings, theme: next },
+      });
+    } catch {
+      /* best-effort theme persist */
+    }
+  };
+
+  onMount(() => {
+    if (isTauriRuntime()) {
+      void invokeCommand<SettingsResponse>("get_settings")
+        .then((res) => {
+          const pref = res.settings.theme ?? "system";
+          setThemePref(pref);
+          applyThemePreference(pref);
+        })
+        .catch(() => {});
+    }
+  });
+
   return (
     <main class="editor-shell">
       <header class="editor-toolbar glass-surface">
@@ -1648,6 +1711,15 @@ export function EditorShell() {
             onClick={openCaptureBar}
           >
             Recorder
+          </button>
+          <button
+            type="button"
+            class="bar-chip"
+            title="Cycle theme (System / Dark / Light)"
+            aria-label={`Theme: ${formatThemeLabel(themePref())}`}
+            onClick={() => void cycleTheme()}
+          >
+            {formatThemeLabel(themePref())}
           </button>
           <button
             type="button"
@@ -1852,6 +1924,7 @@ export function EditorShell() {
             edits={project()?.edits ?? []}
             zoomSegments={project()?.zoom.segments ?? []}
             clickTimestampsUs={workspace()?.click_timestamps_us ?? []}
+            zoomMarkTimestampsUs={zoomMarkTimestampsUs()}
             losslessZoomLimit={losslessZoomLimit()}
             selection={selection()}
             onSelect={setSelection}

@@ -30,8 +30,9 @@ use motion_core::{
 use render::cursor_atlas::{select_cursor_bucket_px, VectorCursorKind};
 use render::{
     compute_compositor_uniforms, is_camera_static_hold, parse_hex_color_linear, BackgroundKind,
-    BackgroundParams, CompositorParams, CursorOverlayParams, LinearGradientStop,
-    RippleOverlayParams, ShadowParams, UpscaleMode, DEFAULT_RCAS_SHARPNESS,
+    BackgroundParams, ClickEffectStyle as RenderClickEffectStyle, CompositorParams,
+    CursorOverlayParams, LinearGradientStop, RippleOverlayParams, ShadowParams, UpscaleMode,
+    DEFAULT_RCAS_SHARPNESS,
 };
 use std::error::Error;
 use std::fmt;
@@ -41,9 +42,9 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Instant;
 use telemetry_format::{
-    read_recovering, ButtonAction, CursorRenderer, CursorShapeDef, EasingCurve, FrameBackground,
-    MarkerKind, ProjectFile, RecordingManifest, SystemCursorKind, TelemetryTimeline, ZoomSegment,
-    ZoomSegmentOrigin, ZoomTarget,
+    read_recovering, ButtonAction, ClickEffectStyle, CursorRenderer, CursorShapeDef, EasingCurve,
+    FrameBackground, MarkerKind, ProjectFile, RecordingManifest, SystemCursorKind,
+    TelemetryTimeline, ZoomSegment, ZoomSegmentOrigin, ZoomTarget,
 };
 
 #[derive(Debug, Clone)]
@@ -778,11 +779,22 @@ where
         .map_err(ExportError::Render)?;
 
         let ripple_overlay = if req.project.cursor.ripple.enabled && sample.ripple_alpha > 0.001 {
+            let style = match req.project.cursor.ripple.style {
+                ClickEffectStyle::DoubleRing => RenderClickEffectStyle::DoubleRing,
+                ClickEffectStyle::Spotlight => RenderClickEffectStyle::Spotlight,
+                ClickEffectStyle::Burst => RenderClickEffectStyle::Burst,
+                ClickEffectStyle::Ripple | ClickEffectStyle::Unknown => {
+                    RenderClickEffectStyle::Ripple
+                }
+            };
             RippleOverlayParams {
                 src_x: sample.ripple_x,
                 src_y: sample.ripple_y,
                 radius_src_px: (req.project.cursor.ripple.radius as f32) * sample.ripple_progress,
                 alpha: sample.ripple_alpha,
+                style,
+                color_linear: parse_hex_color_linear(&req.project.cursor.ripple.color),
+                progress: sample.ripple_progress,
             }
         } else {
             RippleOverlayParams::default()
@@ -1025,10 +1037,13 @@ fn bake_export_motion(
         idle_after_ms: project.cursor.idle_hide.after_ms,
         idle_fade_ms: project.cursor.idle_hide.fade_ms,
         cursor_scale: project.cursor.size as f32,
-        click_scale_dip: 0.12,
+        click_scale_dip: project.cursor.click_bounce_strength.clamp(0.0, 0.5) as f32,
         ripple_enabled: project.cursor.ripple.enabled,
         ripple_duration_ms: project.cursor.ripple.duration_ms,
         ripple_opacity: project.cursor.ripple.opacity as f32,
+        sway_strength: project.cursor.sway_strength.clamp(0.0, 1.0) as f32,
+        loop_cursor: project.cursor.loop_cursor,
+        loop_blend_ms: 450,
     };
 
     let mut tracks = bake_cursor_motion(
@@ -1185,10 +1200,15 @@ fn resolve_cursor_for_frame(
     }
 
     let fit_scale = (out_w as f32 / src_w.max(1) as f32).min(out_h as f32 / src_h.max(1) as f32);
+    let zoom_factor = if project.cursor.keep_size_constant_on_zoom {
+        1.0
+    } else {
+        cam_zoom.max(1.0)
+    };
     let effective_px = render::cursor_atlas::VECTOR_CURSOR_VIEWBOX_PX
         * sample.cursor_scale.max(0.1)
         * fit_scale
-        * cam_zoom.max(1.0);
+        * zoom_factor;
 
     if project.cursor.renderer == CursorRenderer::Bitmap {
         if let Some(def) = shape_def {
@@ -1212,6 +1232,11 @@ fn resolve_cursor_for_frame(
                             hotspot_norm_y: choice.hotspot_norm_y,
                             uv_rect: choice.uv_rect,
                             is_premultiplied: choice.is_premultiplied,
+                            keep_size_constant_on_zoom: project.cursor.keep_size_constant_on_zoom,
+                            sway_rad: sample.cursor_sway_rad,
+                            vel_src_x: sample.cursor_vel_x,
+                            vel_src_y: sample.cursor_vel_y,
+                            motion_blur_strength: project.cursor.motion_blur_strength as f32,
                         },
                         None,
                         Some(png_file.clone()),
@@ -1239,6 +1264,11 @@ fn resolve_cursor_for_frame(
             hotspot_norm_y: choice.hotspot_norm_y,
             uv_rect: choice.uv_rect,
             is_premultiplied: choice.is_premultiplied,
+            keep_size_constant_on_zoom: project.cursor.keep_size_constant_on_zoom,
+            sway_rad: sample.cursor_sway_rad,
+            vel_src_x: sample.cursor_vel_x,
+            vel_src_y: sample.cursor_vel_y,
+            motion_blur_strength: project.cursor.motion_blur_strength as f32,
         },
         Some(bucket_px),
         None,
