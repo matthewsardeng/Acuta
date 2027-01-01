@@ -580,8 +580,12 @@ export function createSyntheticEditorWorkspace(): EditorProjectWorkspace {
       frame: {
         background: { kind: "solid", color: "#141416" },
         padding_px: 48,
+        padding_sides: null,
         corner_radius_px: 12,
         shadow: { blur: 32, opacity: 0.45, offset_y: 12 },
+        aspect_ratio: "auto",
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+        device_frame: "none",
       },
       audio: {
         tracks: {

@@ -446,6 +446,109 @@ pub(crate) fn register_background_image(
     debug_viewer::register_background_image_file(Path::new(&path), &state.media_registry)
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct DesktopWallpaperInfo {
+    pub path: String,
+    pub media_url: String,
+}
+
+fn discover_desktop_wallpaper_path() -> Result<std::path::PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let omarchy_bg = std::path::PathBuf::from(home)
+                .join(".config")
+                .join("omarchy")
+                .join("current")
+                .join("background");
+            if let Ok(resolved) = std::fs::canonicalize(&omarchy_bg) {
+                if resolved.is_file() {
+                    return Ok(resolved);
+                }
+            }
+        }
+        for key in ["picture-uri-dark", "picture-uri"] {
+            if let Ok(out) = std::process::Command::new("gsettings")
+                .args(["get", "org.gnome.desktop.background", key])
+                .output()
+            {
+                if out.status.success() {
+                    let raw = String::from_utf8_lossy(&out.stdout)
+                        .trim()
+                        .trim_matches('\'')
+                        .trim_matches('"')
+                        .to_string();
+                    let stripped = raw.strip_prefix("file://").unwrap_or(&raw);
+                    let path = std::path::PathBuf::from(stripped);
+                    if path.is_file() {
+                        return Ok(path);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "tell application \"System Events\" to get POSIX path of (get picture of current desktop)",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let path = std::path::PathBuf::from(raw);
+                if path.is_file() {
+                    return Ok(path);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(out) = std::process::Command::new("reg")
+            .args(["query", "HKCU\\Control Panel\\Desktop", "/v", "WallPaper"])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if let Some((_, rest)) = line.split_once("REG_SZ") {
+                        let path = std::path::PathBuf::from(rest.trim());
+                        if path.is_file() {
+                            return Ok(path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Err("could not locate the current desktop wallpaper".to_string())
+}
+
+#[tauri::command]
+pub(crate) fn get_desktop_wallpaper(
+    state: tauri::State<'_, AppState>,
+) -> Result<DesktopWallpaperInfo, String> {
+    let path = discover_desktop_wallpaper_path()?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return Err(format!(
+            "unsupported wallpaper image format '.{ext}' (expected png, jpg, or webp)"
+        ));
+    }
+    let media_url = debug_viewer::register_background_image_file(&path, &state.media_registry)?;
+    Ok(DesktopWallpaperInfo {
+        path: path.to_string_lossy().into_owned(),
+        media_url,
+    })
+}
+
 #[tauri::command]
 pub(crate) fn start_export(
     app: AppHandle,

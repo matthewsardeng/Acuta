@@ -152,6 +152,7 @@ pub fn run() {
             commands::ensure_preview_proxy,
             commands::get_preview_proxy_status,
             commands::register_background_image,
+            commands::get_desktop_wallpaper,
             commands::start_export,
             commands::cancel_export,
             commands::get_export_status,

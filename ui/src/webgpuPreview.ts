@@ -4,8 +4,14 @@ import {
   PRELUDE_WEB_WGSL,
 } from "virtual:recorder-shaders";
 import { VECTOR_CURSOR_VIEWBOX_PX } from "./cursorAtlas";
-import type { FrameBackground } from "./ipc";
+import type {
+  DeviceFrameKind,
+  FrameBackground,
+  PaddingSides,
+  SourceCrop,
+} from "./ipc";
 import type { BakedMotionTracks } from "./motionCoreWasm";
+import { computeCroppedSourceRect } from "./zoom";
 
 interface GpuTextureViewLike {
   readonly label?: string;
@@ -92,9 +98,26 @@ const GPU_TEX_RENDER_ATTACHMENT = 0x10;
 const GPU_BUF_UNIFORM = 0x40;
 const GPU_BUF_COPY_DST = 0x08;
 
-export const COMPOSITOR_UNIFORMS_BYTE_SIZE = 288;
+export const COMPOSITOR_UNIFORMS_BYTE_SIZE = 304;
 export const DEFAULT_RCAS_SHARPNESS = 0.35;
 export const ONE_TO_ONE_EPSILON = 1e-4;
+
+export function deviceFrameKindToFloat(
+  kind: DeviceFrameKind | undefined,
+): number {
+  switch (kind) {
+    case "window_dark":
+      return 1.0;
+    case "window_light":
+      return 2.0;
+    case "browser":
+      return 3.0;
+    case "phone":
+      return 4.0;
+    default:
+      return 0.0;
+  }
+}
 
 export type ClickEffectStyle =
   | "ripple"
@@ -170,6 +193,9 @@ export interface CompositorFrameParams {
   centerNormX?: number;
   centerNormY?: number;
   paddingPx?: number;
+  paddingSides?: PaddingSides | null;
+  crop?: SourceCrop;
+  deviceFrame?: DeviceFrameKind;
   cornerRadiusPx?: number;
   shadow?: CompositorShadowInput;
   background?: FrameBackground;
@@ -346,6 +372,9 @@ export function computeCompositorUniforms(
   extras?: Pick<
     CompositorFrameParams,
     | "cornerRadiusPx"
+    | "paddingSides"
+    | "crop"
+    | "deviceFrame"
     | "shadow"
     | "background"
     | "bgImageDims"
@@ -359,35 +388,73 @@ export function computeCompositorUniforms(
   const safeOutW = Math.max(1, outW);
   const safeOutH = Math.max(1, outH);
 
-  const maxPad = Math.max(0, (Math.min(safeOutW, safeOutH) - 2) * 0.5);
-  const pad = Math.min(maxPad, Math.max(0, paddingPx));
-  const availW = Math.max(1, safeOutW - 2 * pad);
-  const availH = Math.max(1, safeOutH - 2 * pad);
+  const effCrop = computeCroppedSourceRect(safeSrcW, safeSrcH, extras?.crop);
+  const cropX0 = effCrop.x;
+  const cropY0 = effCrop.y;
+  const effW = effCrop.width;
+  const effH = effCrop.height;
 
-  const fitScale = Math.min(availW / safeSrcW, availH / safeSrcH);
-  const contentW = Math.min(
-    safeOutW,
-    Math.max(1, Math.round(safeSrcW * fitScale)),
-  );
-  const contentH = Math.min(
-    safeOutH,
-    Math.max(1, Math.round(safeSrcH * fitScale)),
-  );
-  const contentX = Math.floor((safeOutW - contentW) * 0.5);
-  const contentY = Math.floor((safeOutH - contentH) * 0.5);
+  let padL = Math.max(0, extras?.paddingSides?.left ?? paddingPx);
+  let padR = Math.max(0, extras?.paddingSides?.right ?? paddingPx);
+  let padT = Math.max(0, extras?.paddingSides?.top ?? paddingPx);
+  let padB = Math.max(0, extras?.paddingSides?.bottom ?? paddingPx);
+
+  const maxPadX = Math.max(0, safeOutW - 16);
+  if (padL + padR > maxPadX && padL + padR > 1e-5) {
+    const s = maxPadX / (padL + padR);
+    padL *= s;
+    padR *= s;
+  }
+  const maxPadY = Math.max(0, safeOutH - 16);
+  if (padT + padB > maxPadY && padT + padB > 1e-5) {
+    const s = maxPadY / (padT + padB);
+    padT *= s;
+    padB *= s;
+  }
+
+  const boxW = Math.max(16, safeOutW - padL - padR);
+  const boxH = Math.max(16, safeOutH - padT - padB);
+
+  const frameKind = extras?.deviceFrame ?? "none";
+  let chromeBarPx = 0;
+  let bezelPx = 0;
+  if (frameKind === "window_dark" || frameKind === "window_light") {
+    chromeBarPx = Math.round(Math.min(44, Math.max(24, boxH * 0.038)));
+    bezelPx = 1;
+  } else if (frameKind === "browser") {
+    chromeBarPx = Math.round(Math.min(52, Math.max(30, boxH * 0.046)));
+    bezelPx = 1;
+  } else if (frameKind === "phone") {
+    bezelPx = Math.round(
+      Math.min(24, Math.max(10, Math.min(boxW, boxH) * 0.028)),
+    );
+  }
+
+  const availW = Math.max(1, boxW - 2 * bezelPx);
+  const availH = Math.max(1, boxH - chromeBarPx - 2 * bezelPx);
+
+  const fitScale = Math.min(availW / effW, availH / effH);
+  const contentW = Math.min(safeOutW, Math.max(1, Math.round(effW * fitScale)));
+  const contentH = Math.min(safeOutH, Math.max(1, Math.round(effH * fitScale)));
+  const frameW = contentW + 2 * bezelPx;
+  const frameH = contentH + chromeBarPx + 2 * bezelPx;
+  const frameX = Math.floor(padL + (boxW - frameW) * 0.5);
+  const frameY = Math.floor(padT + (boxH - frameH) * 0.5);
+  const contentX = frameX + bezelPx;
+  const contentY = frameY + bezelPx + chromeBarPx;
 
   const safeZoom = Number.isFinite(zoomScale) ? Math.max(1.0, zoomScale) : 1.0;
-  const visibleW = safeSrcW / safeZoom;
-  const visibleH = safeSrcH / safeZoom;
+  const visibleW = effW / safeZoom;
+  const visibleH = effH / safeZoom;
   const sx = visibleW / contentW;
   const sy = visibleH / contentH;
 
   const cx = Math.min(1, Math.max(0, centerNormX)) * safeSrcW;
   const cy = Math.min(1, Math.max(0, centerNormY)) * safeSrcH;
-  const maxCropX = Math.max(0, safeSrcW - visibleW);
-  const maxCropY = Math.max(0, safeSrcH - visibleH);
-  const rawCropX = Math.min(maxCropX, Math.max(0, cx - visibleW * 0.5));
-  const rawCropY = Math.min(maxCropY, Math.max(0, cy - visibleH * 0.5));
+  const maxRelX = Math.max(0, effW - visibleW);
+  const maxRelY = Math.max(0, effH - visibleH);
+  const rawRelX = Math.min(maxRelX, Math.max(0, cx - cropX0 - visibleW * 0.5));
+  const rawRelY = Math.min(maxRelY, Math.max(0, cy - cropY0 - visibleH * 0.5));
 
   const snapAxis = (raw: number, s: number, maxC: number): number => {
     if (Math.abs(s - 1.0) < ONE_TO_ONE_EPSILON) {
@@ -396,11 +463,13 @@ export function computeCompositorUniforms(
     return Math.min(maxC, Math.max(0, Math.round(raw / s) * s));
   };
 
-  const cropX = isStatic ? snapAxis(rawCropX, sx, maxCropX) : rawCropX;
-  const cropY = isStatic ? snapAxis(rawCropY, sy, maxCropY) : rawCropY;
+  const relX = isStatic ? snapAxis(rawRelX, sx, maxRelX) : rawRelX;
+  const relY = isStatic ? snapAxis(rawRelY, sy, maxRelY) : rawRelY;
 
-  const tx = cropX - contentX * sx;
-  const ty = cropY - contentY * sy;
+  const viewX = cropX0 + relX;
+  const viewY = cropY0 + relY;
+  const tx = viewX - contentX * sx;
+  const ty = viewY - contentY * sy;
   const safeSharp = Number.isFinite(rcasSharpness)
     ? Math.min(1.0, Math.max(0.0, rcasSharpness))
     : DEFAULT_RCAS_SHARPNESS;
@@ -475,10 +544,10 @@ export function computeCompositorUniforms(
     const sizeSrc = basePx * Math.max(0, c.scale);
     const constantOnZoom = c.keepSizeConstantOnZoom !== false;
     cursorDrawW = constantOnZoom
-      ? sizeSrc * (contentW / safeSrcW)
+      ? sizeSrc * (contentW / effW)
       : sizeSrc * invSx;
     cursorDrawH = constantOnZoom
-      ? sizeSrc * (contentH / safeSrcH)
+      ? sizeSrc * (contentH / effH)
       : sizeSrc * invSy;
     cursorDrawX = outX - c.hotspotNormX * cursorDrawW;
     cursorDrawY = outY - c.hotspotNormY * cursorDrawH;
@@ -511,7 +580,7 @@ export function computeCompositorUniforms(
     rippleProgress = Math.max(0, Math.min(1, extras.ripple.progress ?? 0));
   }
 
-  const out = outBuf && outBuf.length >= 72 ? outBuf : new Float32Array(72);
+  const out = outBuf && outBuf.length >= 76 ? outBuf : new Float32Array(76);
   out[0] = safeSrcW;
   out[1] = safeSrcH;
   out[2] = safeOutW;
@@ -598,6 +667,11 @@ export function computeCompositorUniforms(
   out[69] = cursorVelOutY;
   out[70] = rippleProgress;
   out[71] = 0.0;
+
+  out[72] = deviceFrameKindToFloat(frameKind);
+  out[73] = chromeBarPx;
+  out[74] = bezelPx;
+  out[75] = 0.0;
   return out;
 }
 
@@ -620,7 +694,7 @@ export class WebGpuPreviewRenderer {
   private linearSampler: unknown;
   private uniformBuf: GpuBufferLike;
 
-  private uniformScratch = new Float32Array(72);
+  private uniformScratch = new Float32Array(76);
   private workingTex: GpuTextureLike | null = null;
   private workingFullView: GpuTextureViewLike | null = null;
   private workingMipViews: Array<GpuTextureViewLike> = [];
@@ -1151,6 +1225,9 @@ export class WebGpuPreviewRenderer {
       rcasSharpness,
       {
         cornerRadiusPx: params.cornerRadiusPx,
+        paddingSides: params.paddingSides,
+        crop: params.crop,
+        deviceFrame: params.deviceFrame,
         shadow: params.shadow,
         background: params.background,
         bgImageDims,

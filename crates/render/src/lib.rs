@@ -259,6 +259,161 @@ pub enum ResamplingRegime {
     UpscaleFsr1EasuRcas,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum AspectRatioPreset {
+    #[default]
+    Auto = 0,
+    Ratio16x9 = 1,
+    Ratio9x16 = 2,
+    Ratio1x1 = 3,
+    Ratio4x5 = 4,
+    Ratio4x3 = 5,
+}
+
+fn align_even_min_16(v: f64) -> u32 {
+    let rounded = (v.round().max(16.0)) as u32;
+    (rounded & !1).max(16)
+}
+
+pub fn resolve_aspect_dimensions(
+    preset: AspectRatioPreset,
+    base_w: u32,
+    base_h: u32,
+) -> (u32, u32) {
+    let w = base_w.max(16);
+    let h = base_h.max(16);
+    let ref_short = w.min(h) as f64;
+    match preset {
+        AspectRatioPreset::Auto => ((w & !1).max(16), (h & !1).max(16)),
+        AspectRatioPreset::Ratio16x9 => (
+            align_even_min_16(ref_short * 16.0 / 9.0),
+            align_even_min_16(ref_short),
+        ),
+        AspectRatioPreset::Ratio9x16 => (
+            align_even_min_16(ref_short),
+            align_even_min_16(ref_short * 16.0 / 9.0),
+        ),
+        AspectRatioPreset::Ratio1x1 => (align_even_min_16(ref_short), align_even_min_16(ref_short)),
+        AspectRatioPreset::Ratio4x5 => (
+            align_even_min_16(ref_short),
+            align_even_min_16(ref_short * 5.0 / 4.0),
+        ),
+        AspectRatioPreset::Ratio4x3 => (
+            align_even_min_16(ref_short * 4.0 / 3.0),
+            align_even_min_16(ref_short),
+        ),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum DeviceFrameKind {
+    #[default]
+    None = 0,
+    WindowDark = 1,
+    WindowLight = 2,
+    Browser = 3,
+    Phone = 4,
+}
+
+impl DeviceFrameKind {
+    pub fn as_f32(self) -> f32 {
+        self as u8 as f32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SourceCropNorm {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+pub fn compute_cropped_source_rect(
+    src_w: u32,
+    src_h: u32,
+    crop: SourceCropNorm,
+) -> (f32, f32, f32, f32) {
+    let w = src_w.max(16) as f32;
+    let h = src_h.max(16) as f32;
+    let mut left = if crop.left.is_finite() {
+        crop.left.clamp(0.0, 0.9)
+    } else {
+        0.0
+    };
+    let mut right = if crop.right.is_finite() {
+        crop.right.clamp(0.0, 0.9)
+    } else {
+        0.0
+    };
+    let mut top = if crop.top.is_finite() {
+        crop.top.clamp(0.0, 0.9)
+    } else {
+        0.0
+    };
+    let mut bottom = if crop.bottom.is_finite() {
+        crop.bottom.clamp(0.0, 0.9)
+    } else {
+        0.0
+    };
+    let max_sum_x = (1.0 - 16.0 / w).clamp(0.0, 0.99);
+    let sum_x = left + right;
+    if sum_x > max_sum_x && sum_x > 1e-6 {
+        let scale = max_sum_x / sum_x;
+        left *= scale;
+        right *= scale;
+    }
+    let max_sum_y = (1.0 - 16.0 / h).clamp(0.0, 0.99);
+    let sum_y = top + bottom;
+    if sum_y > max_sum_y && sum_y > 1e-6 {
+        let scale = max_sum_y / sum_y;
+        top *= scale;
+        bottom *= scale;
+    }
+    let x0 = (left * w).round().clamp(0.0, w - 16.0);
+    let y0 = (top * h).round().clamp(0.0, h - 16.0);
+    let cw = (w - x0 - (right * w).round()).clamp(16.0, w - x0);
+    let ch = (h - y0 - (bottom * h).round()).clamp(16.0, h - y0);
+    (x0, y0, cw, ch)
+}
+
+pub fn compute_cropped_lossless_zoom_limit(
+    capture_w: u32,
+    capture_h: u32,
+    crop: SourceCropNorm,
+    output_w: u32,
+    output_h: u32,
+) -> f32 {
+    if output_w == 0 || output_h == 0 {
+        return 1.0;
+    }
+    let (_, _, eff_w, eff_h) = compute_cropped_source_rect(capture_w, capture_h, crop);
+    (eff_w / output_w as f32)
+        .min(eff_h / output_h as f32)
+        .max(0.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PaddingInsets {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+impl PaddingInsets {
+    pub fn uniform(p: f32) -> Self {
+        Self {
+            top: p,
+            right: p,
+            bottom: p,
+            left: p,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompositorParams {
     pub src_width: u32,
@@ -272,6 +427,12 @@ pub struct CompositorParams {
     pub center_norm_y: f32,
 
     pub padding_px: f32,
+
+    pub padding_sides: Option<PaddingInsets>,
+
+    pub crop: SourceCropNorm,
+
+    pub device_frame: DeviceFrameKind,
 
     pub corner_radius_px: f32,
 
@@ -303,6 +464,9 @@ impl Default for CompositorParams {
             center_norm_x: 0.5,
             center_norm_y: 0.5,
             padding_px: 0.0,
+            padding_sides: None,
+            crop: SourceCropNorm::default(),
+            device_frame: DeviceFrameKind::None,
             corner_radius_px: 0.0,
             shadow: ShadowParams::default(),
             background: BackgroundParams::default(),
@@ -337,14 +501,15 @@ pub struct CompositorUniforms {
     pub ripple_params: [f32; 4],
     pub ripple_color: [f32; 4],
     pub cursor_motion: [f32; 4],
+    pub device_frame: [f32; 4],
 }
 
 impl CompositorUniforms {
-    pub const BYTE_SIZE: usize = 288;
+    pub const BYTE_SIZE: usize = 304;
 
-    pub fn to_f32_array(&self) -> [f32; 72] {
-        let mut out = [0.0f32; 72];
-        let rows: [[f32; 4]; 18] = [
+    pub fn to_f32_array(&self) -> [f32; 76] {
+        let mut out = [0.0f32; 76];
+        let rows: [[f32; 4]; 19] = [
             self.dims,
             self.content_rect,
             self.xform_row0,
@@ -363,6 +528,7 @@ impl CompositorUniforms {
             self.ripple_params,
             self.ripple_color,
             self.cursor_motion,
+            self.device_frame,
         ];
         for (i, row) in rows.iter().enumerate() {
             out[i * 4..i * 4 + 4].copy_from_slice(row);
@@ -449,35 +615,75 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
     let out_w = params.out_width.max(1) as f32;
     let out_h = params.out_height.max(1) as f32;
 
-    let max_pad = ((out_w.min(out_h) - 2.0) * 0.5).max(0.0);
-    let pad = params.padding_px.clamp(0.0, max_pad);
-    let avail_w = (out_w - 2.0 * pad).max(1.0);
-    let avail_h = (out_h - 2.0 * pad).max(1.0);
+    let (crop_x0, crop_y0, eff_w, eff_h) =
+        compute_cropped_source_rect(params.src_width, params.src_height, params.crop);
 
-    let fit_scale = (avail_w / src_w).min(avail_h / src_h);
-    let content_w = (src_w * fit_scale).round().clamp(1.0, out_w);
-    let content_h = (src_h * fit_scale).round().clamp(1.0, out_h);
-    let content_x = ((out_w - content_w) * 0.5).floor();
-    let content_y = ((out_h - content_h) * 0.5).floor();
+    let insets = params
+        .padding_sides
+        .unwrap_or_else(|| PaddingInsets::uniform(params.padding_px));
+    let mut pad_l = insets.left.max(0.0);
+    let mut pad_r = insets.right.max(0.0);
+    let mut pad_t = insets.top.max(0.0);
+    let mut pad_b = insets.bottom.max(0.0);
+
+    let max_pad_x = (out_w - 16.0).max(0.0);
+    let sum_pad_x = pad_l + pad_r;
+    if sum_pad_x > max_pad_x && sum_pad_x > 1e-5 {
+        let s = max_pad_x / sum_pad_x;
+        pad_l *= s;
+        pad_r *= s;
+    }
+    let max_pad_y = (out_h - 16.0).max(0.0);
+    let sum_pad_y = pad_t + pad_b;
+    if sum_pad_y > max_pad_y && sum_pad_y > 1e-5 {
+        let s = max_pad_y / sum_pad_y;
+        pad_t *= s;
+        pad_b *= s;
+    }
+
+    let box_w = (out_w - pad_l - pad_r).max(16.0);
+    let box_h = (out_h - pad_t - pad_b).max(16.0);
+
+    let (chrome_bar_px, bezel_px) = match params.device_frame {
+        DeviceFrameKind::None => (0.0, 0.0),
+        DeviceFrameKind::WindowDark | DeviceFrameKind::WindowLight => {
+            ((box_h * 0.038).clamp(24.0, 44.0).round(), 1.0)
+        }
+        DeviceFrameKind::Browser => ((box_h * 0.046).clamp(30.0, 52.0).round(), 1.0),
+        DeviceFrameKind::Phone => (0.0, (box_w.min(box_h) * 0.028).clamp(10.0, 24.0).round()),
+    };
+
+    let avail_w = (box_w - 2.0 * bezel_px).max(1.0);
+    let avail_h = (box_h - chrome_bar_px - 2.0 * bezel_px).max(1.0);
+
+    let fit_scale = (avail_w / eff_w).min(avail_h / eff_h);
+    let content_w = (eff_w * fit_scale).round().clamp(1.0, out_w);
+    let content_h = (eff_h * fit_scale).round().clamp(1.0, out_h);
+    let frame_w = content_w + 2.0 * bezel_px;
+    let frame_h = content_h + chrome_bar_px + 2.0 * bezel_px;
+    let frame_x = (pad_l + (box_w - frame_w) * 0.5).floor();
+    let frame_y = (pad_t + (box_h - frame_h) * 0.5).floor();
+    let content_x = frame_x + bezel_px;
+    let content_y = frame_y + bezel_px + chrome_bar_px;
 
     let zoom = if params.zoom_scale.is_finite() {
         params.zoom_scale.max(1.0)
     } else {
         1.0
     };
-    let vis_w = src_w / zoom;
-    let vis_h = src_h / zoom;
+    let vis_w = eff_w / zoom;
+    let vis_h = eff_h / zoom;
     let sx = vis_w / content_w;
     let sy = vis_h / content_h;
 
     let cx = params.center_norm_x.clamp(0.0, 1.0) * src_w;
     let cy = params.center_norm_y.clamp(0.0, 1.0) * src_h;
-    let max_crop_x = (src_w - vis_w).max(0.0);
-    let max_crop_y = (src_h - vis_h).max(0.0);
-    let raw_crop_x = (cx - vis_w * 0.5).clamp(0.0, max_crop_x);
-    let raw_crop_y = (cy - vis_h * 0.5).clamp(0.0, max_crop_y);
+    let max_rel_x = (eff_w - vis_w).max(0.0);
+    let max_rel_y = (eff_h - vis_h).max(0.0);
+    let raw_rel_x = (cx - crop_x0 - vis_w * 0.5).clamp(0.0, max_rel_x);
+    let raw_rel_y = (cy - crop_y0 - vis_h * 0.5).clamp(0.0, max_rel_y);
 
-    let (crop_x, crop_y) = if params.is_static {
+    let (rel_x, rel_y) = if params.is_static {
         let snap_axis = |raw: f32, s: f32, max_c: f32| -> f32 {
             if (s - 1.0).abs() < ONE_TO_ONE_EPSILON {
                 raw.round().clamp(0.0, max_c.floor())
@@ -486,15 +692,17 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
             }
         };
         (
-            snap_axis(raw_crop_x, sx, max_crop_x),
-            snap_axis(raw_crop_y, sy, max_crop_y),
+            snap_axis(raw_rel_x, sx, max_rel_x),
+            snap_axis(raw_rel_y, sy, max_rel_y),
         )
     } else {
-        (raw_crop_x, raw_crop_y)
+        (raw_rel_x, raw_rel_y)
     };
 
-    let tx = crop_x - content_x * sx;
-    let ty = crop_y - content_y * sy;
+    let view_x = crop_x0 + rel_x;
+    let view_y = crop_y0 + rel_y;
+    let tx = view_x - content_x * sx;
+    let ty = view_y - content_y * sy;
 
     let sharpness = if params.rcas_sharpness.is_finite() {
         params.rcas_sharpness.clamp(0.0, 1.0)
@@ -525,8 +733,8 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
     let cursor_size_src = params.cursor.base_size_src_px.max(0.0) * params.cursor.scale.max(0.0);
     let (cursor_draw_w, cursor_draw_h) = if params.cursor.keep_size_constant_on_zoom {
         (
-            cursor_size_src * (content_w / src_w),
-            cursor_size_src * (content_h / src_h),
+            cursor_size_src * (content_w / eff_w),
+            cursor_size_src * (content_h / eff_h),
         )
     } else {
         (cursor_size_src * inv_sx, cursor_size_src * inv_sy)
@@ -599,6 +807,7 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
             params.ripple.progress.clamp(0.0, 1.0),
             0.0,
         ],
+        device_frame: [params.device_frame.as_f32(), chrome_bar_px, bezel_px, 0.0],
     }
 }
 
@@ -661,12 +870,89 @@ mod tests {
     }
 
     #[test]
-    fn uniforms_struct_is_exact_288_bytes_for_wgsl_alignment() {
+    fn uniforms_struct_is_exact_304_bytes_for_wgsl_alignment() {
         assert_eq!(
             std::mem::size_of::<CompositorUniforms>(),
             CompositorUniforms::BYTE_SIZE
         );
-        assert_eq!(CompositorUniforms::BYTE_SIZE, 288);
+        assert_eq!(CompositorUniforms::BYTE_SIZE, 304);
+    }
+
+    #[test]
+    fn aspect_ratio_presets_resolve_expected_even_dimensions() {
+        assert_eq!(
+            resolve_aspect_dimensions(AspectRatioPreset::Auto, 1920, 1080),
+            (1920, 1080)
+        );
+        assert_eq!(
+            resolve_aspect_dimensions(AspectRatioPreset::Ratio16x9, 1920, 1080),
+            (1920, 1080)
+        );
+        assert_eq!(
+            resolve_aspect_dimensions(AspectRatioPreset::Ratio9x16, 1920, 1080),
+            (1080, 1920)
+        );
+        assert_eq!(
+            resolve_aspect_dimensions(AspectRatioPreset::Ratio1x1, 1920, 1080),
+            (1080, 1080)
+        );
+        assert_eq!(
+            resolve_aspect_dimensions(AspectRatioPreset::Ratio4x5, 1920, 1080),
+            (1080, 1350)
+        );
+        assert_eq!(
+            resolve_aspect_dimensions(AspectRatioPreset::Ratio4x3, 1920, 1080),
+            (1440, 1080)
+        );
+    }
+
+    #[test]
+    fn source_crop_folds_into_single_matrix_and_updates_z_max() {
+        let crop = SourceCropNorm {
+            left: 0.25,
+            top: 0.1,
+            right: 0.25,
+            bottom: 0.1,
+        };
+        let z_full = compute_lossless_zoom_limit(3840, 2160, 1920, 1080);
+        let z_crop = compute_cropped_lossless_zoom_limit(3840, 2160, crop, 1920, 1080);
+        assert!((z_full - 2.0).abs() < 1e-5);
+        assert!((z_crop - 1.0).abs() < 1e-5);
+
+        let u = compute_compositor_uniforms(CompositorParams {
+            src_width: 3840,
+            src_height: 2160,
+            out_width: 1920,
+            out_height: 1080,
+            zoom_scale: 1.0,
+            crop,
+            is_static: true,
+            ..Default::default()
+        });
+        let (sx, sy) = u.map_output_pixel_to_source(u.content_rect[0], u.content_rect[1]);
+        assert!((sx - 960.5).abs() < 1.5, "got sx={sx}");
+        assert!((sy - 216.5).abs() < 1.5, "got sy={sy}");
+    }
+
+    #[test]
+    fn per_side_padding_and_device_frame_position_content_rect() {
+        let u = compute_compositor_uniforms(CompositorParams {
+            src_width: 1920,
+            src_height: 1080,
+            out_width: 1920,
+            out_height: 1080,
+            padding_sides: Some(PaddingInsets {
+                top: 20.0,
+                right: 40.0,
+                bottom: 80.0,
+                left: 100.0,
+            }),
+            device_frame: DeviceFrameKind::Browser,
+            ..Default::default()
+        });
+        assert!(u.device_frame[1] >= 30.0);
+        assert!(u.content_rect[0] >= 100.0);
+        assert!(u.content_rect[1] >= 20.0 + u.device_frame[1]);
     }
 
     #[test]

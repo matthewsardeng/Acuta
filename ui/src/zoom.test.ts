@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   assessExportResolutionPresets,
   clampZoomScaleToLossless,
+  computeCroppedLosslessZoomLimit,
   computeLosslessZoomLimit,
   exceedsLosslessZoom,
   formatLosslessZoom,
   getMaxProjectZoomScale,
+  resolveAspectDimensions,
 } from "./zoom";
 
 describe("lossless zoom limit", () => {
@@ -55,5 +57,41 @@ describe("lossless zoom limit", () => {
 
     const from1440HighZoom = assessExportResolutionPresets(2560, 1440, 1.8);
     expect(from1440HighZoom.find((p) => p.recommended)?.id).toBe("720p");
+  });
+
+  it("resolves aspect ratio presets and scales Z_max for source crop", () => {
+    expect(resolveAspectDimensions("auto", 1920, 1080)).toEqual({
+      width: 1920,
+      height: 1080,
+    });
+    expect(resolveAspectDimensions("ratio_16x9", 1920, 1080)).toEqual({
+      width: 1920,
+      height: 1080,
+    });
+    expect(resolveAspectDimensions("ratio_9x16", 1920, 1080)).toEqual({
+      width: 1080,
+      height: 1920,
+    });
+    expect(resolveAspectDimensions("ratio_1x1", 1920, 1080)).toEqual({
+      width: 1080,
+      height: 1080,
+    });
+    expect(resolveAspectDimensions("ratio_4x5", 1920, 1080)).toEqual({
+      width: 1080,
+      height: 1350,
+    });
+    expect(resolveAspectDimensions("ratio_4x3", 1920, 1080)).toEqual({
+      width: 1440,
+      height: 1080,
+    });
+
+    const zCrop = computeCroppedLosslessZoomLimit(
+      3840,
+      2160,
+      { left: 0.25, top: 0.1, right: 0.25, bottom: 0.1 },
+      1920,
+      1080,
+    );
+    expect(zCrop).toBeCloseTo(1.0, 4);
   });
 });

@@ -24,6 +24,7 @@ import {
   removeZoomSegmentCommand,
   updateEditsCommand,
   updateExportCommand,
+  updateFrameCommand,
   updateZoomSegmentCommand,
 } from "../editorModel";
 import type {
@@ -43,6 +44,7 @@ import type { ExportPresetId } from "../exportModel";
 import { invokeCommand, isTauriRuntime, listenEvent } from "../ipc";
 import type {
   AutoZoomSettings,
+  DesktopWallpaperInfo,
   EditorProjectWorkspace,
   ExportJobStatus,
   PreviewIndexPayload,
@@ -50,6 +52,7 @@ import type {
   ProxyStatusEvent,
   RecordingFolderSummary,
   SettingsResponse,
+  SourceCrop,
   TelemetryDebugSession,
   TelemetryTimelineData,
   ThemePreference,
@@ -86,8 +89,10 @@ import type {
 } from "../webgpuPreview";
 import {
   clampZoomScaleToLossless,
-  computeLosslessZoomLimit,
+  computeCroppedLosslessZoomLimit,
+  computeCroppedSourceRect,
   formatLosslessZoom,
+  resolveAspectDimensions,
 } from "../zoom";
 import { ContextualInspector } from "./ContextualInspector";
 import { ExportDialog } from "./ExportDialog";
@@ -252,10 +257,11 @@ export function EditorShell() {
 
   const exportDims = createMemo(() => {
     const p = project();
-    return {
-      width: Math.max(1, p?.export.resolution.width ?? 1920),
-      height: Math.max(1, p?.export.resolution.height ?? 1080),
-    };
+    return resolveAspectDimensions(
+      p?.frame.aspect_ratio,
+      Math.max(1, p?.export.resolution.width ?? 1920),
+      Math.max(1, p?.export.resolution.height ?? 1080),
+    );
   });
 
   const durationUs = createMemo(() =>
@@ -263,13 +269,113 @@ export function EditorShell() {
   );
 
   const losslessZoomLimit = createMemo(() =>
-    computeLosslessZoomLimit(
+    computeCroppedLosslessZoomLimit(
       sourceDims().width,
       sourceDims().height,
+      project()?.frame.crop,
       exportDims().width,
       exportDims().height,
     ),
   );
+  const [cropEditMode, setCropEditMode] = createSignal(false);
+  const [wallpaperNotice, setWallpaperNotice] = createSignal<string | null>(
+    null,
+  );
+  let cropOverlayRef: HTMLDivElement | undefined;
+
+  const useDesktopWallpaper = async () => {
+    if (!isTauriRuntime()) {
+      setWallpaperNotice("Desktop wallpaper requires the native app.");
+      return;
+    }
+    try {
+      const info = await invokeCommand<DesktopWallpaperInfo>(
+        "get_desktop_wallpaper",
+      );
+      dispatchCommand(
+        updateFrameCommand(
+          { background: { kind: "image", path: info.path } },
+          "Use desktop wallpaper",
+        ),
+      );
+      setWallpaperNotice("Applied current desktop wallpaper.");
+    } catch (error) {
+      setWallpaperNotice(
+        error instanceof Error ? error.message : "Could not load wallpaper.",
+      );
+    }
+  };
+
+  const beginCropEdgeDrag = (edge: keyof SourceCrop, ev: PointerEvent) => {
+    const p = project();
+    const box = cropOverlayRef?.getBoundingClientRect();
+    if (!p || !box || box.width <= 0 || box.height <= 0) {
+      return;
+    }
+    ev.preventDefault();
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const startCrop: SourceCrop = {
+      left: p.frame.crop?.left ?? 0,
+      top: p.frame.crop?.top ?? 0,
+      right: p.frame.crop?.right ?? 0,
+      bottom: p.frame.crop?.bottom ?? 0,
+    };
+    const onMove = (m: PointerEvent) => {
+      const dx = (m.clientX - startX) / box.width;
+      const dy = (m.clientY - startY) / box.height;
+      let nextVal = startCrop[edge];
+      if (edge === "left") {
+        nextVal = startCrop.left + dx;
+      } else if (edge === "right") {
+        nextVal = startCrop.right - dx;
+      } else if (edge === "top") {
+        nextVal = startCrop.top + dy;
+      } else if (edge === "bottom") {
+        nextVal = startCrop.bottom - dy;
+      }
+      const clamped = Math.max(
+        0,
+        Math.min(0.45, Math.round(nextVal * 100) / 100),
+      );
+      dispatchCommand(
+        updateFrameCommand(
+          { crop: { ...startCrop, [edge]: clamped } },
+          `Crop ${edge}`,
+          `frame.crop.${edge}`,
+        ),
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  createEffect(() => {
+    const p = project();
+    if (!useWebGpuCanvas() || !webgpuCanvasRef || !p) {
+      return;
+    }
+    const base = resolveAspectDimensions(
+      p.frame.aspect_ratio,
+      sourceDims().width,
+      sourceDims().height,
+    );
+    const maxEdge = 1920;
+    const fit = Math.min(1, maxEdge / Math.max(1, base.width, base.height));
+    const nextW = Math.max(16, Math.round(base.width * fit));
+    const nextH = Math.max(16, Math.round(base.height * fit));
+    if (webgpuCanvasRef.width !== nextW || webgpuCanvasRef.height !== nextH) {
+      webgpuCanvasRef.width = nextW;
+      webgpuCanvasRef.height = nextH;
+      if (previewController) {
+        void previewController.seekToUs(currentTimeUs());
+      }
+    }
+  });
 
   const activeFrameBgColor = createMemo(() => {
     const bg = project()?.frame.background;
@@ -574,6 +680,9 @@ export function EditorShell() {
           const upscaleMode = allowUpscale ? "fsr1_easu_rcas" : "catmull_rom";
           const frameCfg = p?.frame;
           const paddingPx = frameCfg?.padding_px ?? 0;
+          const paddingSides = frameCfg?.padding_sides ?? null;
+          const crop = frameCfg?.crop;
+          const deviceFrame = frameCfg?.device_frame ?? "none";
           const cornerRadiusPx = frameCfg?.corner_radius_px ?? 0;
           const shadow = frameCfg
             ? {
@@ -590,6 +699,9 @@ export function EditorShell() {
               centerNormX: 0.5,
               centerNormY: 0.5,
               paddingPx,
+              paddingSides,
+              crop,
+              deviceFrame,
               cornerRadiusPx,
               shadow,
               background,
@@ -697,6 +809,9 @@ export function EditorShell() {
             centerNormX: sample.camCx / Math.max(1, dims.width),
             centerNormY: sample.camCy / Math.max(1, dims.height),
             paddingPx,
+            paddingSides,
+            crop,
+            deviceFrame,
             cornerRadiusPx,
             shadow,
             background,
@@ -1910,6 +2025,74 @@ export function EditorShell() {
                       aria-label="WebGPU compositor preview canvas"
                     />
                   </Show>
+                  <Show when={cropEditMode() && project()}>
+                    {(p) => {
+                      const crop = () =>
+                        p().frame.crop ?? {
+                          left: 0,
+                          top: 0,
+                          right: 0,
+                          bottom: 0,
+                        };
+                      const rect = () =>
+                        computeCroppedSourceRect(
+                          sourceDims().width,
+                          sourceDims().height,
+                          crop(),
+                        );
+                      return (
+                        <div
+                          ref={cropOverlayRef}
+                          class="crop-overlay"
+                          aria-label="Interactive source crop overlay"
+                        >
+                          <div
+                            class="crop-overlay__box"
+                            style={{
+                              left: `${crop().left * 100}%`,
+                              top: `${crop().top * 100}%`,
+                              right: `${crop().right * 100}%`,
+                              bottom: `${crop().bottom * 100}%`,
+                            }}
+                          >
+                            <span class="crop-overlay__badge tabular-nums">
+                              {rect().width}&times;{rect().height} px
+                            </span>
+                            <button
+                              type="button"
+                              class="crop-overlay__handle crop-overlay__handle--left"
+                              aria-label="Adjust crop left edge"
+                              onPointerDown={(e) =>
+                                beginCropEdgeDrag("left", e)
+                              }
+                            />
+                            <button
+                              type="button"
+                              class="crop-overlay__handle crop-overlay__handle--right"
+                              aria-label="Adjust crop right edge"
+                              onPointerDown={(e) =>
+                                beginCropEdgeDrag("right", e)
+                              }
+                            />
+                            <button
+                              type="button"
+                              class="crop-overlay__handle crop-overlay__handle--top"
+                              aria-label="Adjust crop top edge"
+                              onPointerDown={(e) => beginCropEdgeDrag("top", e)}
+                            />
+                            <button
+                              type="button"
+                              class="crop-overlay__handle crop-overlay__handle--bottom"
+                              aria-label="Adjust crop bottom edge"
+                              onPointerDown={(e) =>
+                                beginCropEdgeDrag("bottom", e)
+                              }
+                            />
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </Show>
                 </div>
               </div>
             </Show>
@@ -1962,6 +2145,10 @@ export function EditorShell() {
           onDispatch={dispatchCommand}
           onApplyAutoZoom={applyAutoZoomChange}
           onSelect={setSelection}
+          cropEditMode={cropEditMode()}
+          onToggleCropEditMode={() => setCropEditMode((v) => !v)}
+          onUseDesktopWallpaper={() => void useDesktopWallpaper()}
+          wallpaperNotice={wallpaperNotice()}
         />
       </div>
 

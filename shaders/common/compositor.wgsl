@@ -32,6 +32,8 @@ struct CompositorUniforms {
     ripple_color: vec4<f32>,
 
     cursor_motion: vec4<f32>,
+
+    device_frame: vec4<f32>,
 };
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -550,10 +552,102 @@ fn sample_cursor_at(p: vec2<f32>, sway_rad: f32) -> vec4<f32> {
     return textureSampleLevel(cursor_tex, linear_sampler, atlas_uv, 0.0);
 }
 
+fn sd_rounded_box_bottom(p_rel: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
+    let r = select(0.0, clamp(radius, 0.0, min(half_size.x, half_size.y)), p_rel.y > 0.0);
+    let q = abs(p_rel) - half_size + vec2<f32>(r, r);
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+fn eval_device_frame_layer(
+    p: vec2<f32>,
+    f_min: vec2<f32>,
+    f_max: vec2<f32>,
+    c_min: vec2<f32>,
+    frame_kind: f32,
+    chrome_h: f32,
+    bezel: f32,
+    radius: f32,
+) -> vec4<f32> {
+    if (frame_kind < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let f_size = f_max - f_min;
+    let f_half = 0.5 * f_size;
+    let f_center = f_min + f_half;
+    let outer_r = select(radius, max(radius, bezel + 10.0), frame_kind > 3.5);
+    let d_outer = sd_rounded_box(p - f_center, f_half, outer_r);
+    let cov = clamp(0.5 - d_outer, 0.0, 1.0);
+    if (cov <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+
+    var col = vec3<f32>(0.015, 0.015, 0.02);
+    var dot_col = vec3<f32>(0.16, 0.16, 0.19);
+    var divider_col = vec3<f32>(0.05, 0.05, 0.06);
+    var border_col = vec3<f32>(0.09, 0.09, 0.11);
+
+    if (frame_kind > 1.5 && frame_kind < 2.5) {
+        col = vec3<f32>(0.86, 0.86, 0.89);
+        dot_col = vec3<f32>(0.50, 0.50, 0.55);
+        divider_col = vec3<f32>(0.68, 0.68, 0.73);
+        border_col = vec3<f32>(0.58, 0.58, 0.64);
+    } else if (frame_kind > 2.5 && frame_kind < 3.5) {
+        col = vec3<f32>(0.014, 0.014, 0.019);
+        dot_col = vec3<f32>(0.15, 0.15, 0.18);
+        divider_col = vec3<f32>(0.045, 0.045, 0.058);
+        border_col = vec3<f32>(0.085, 0.085, 0.105);
+    } else if (frame_kind > 3.5) {
+        col = vec3<f32>(0.008, 0.008, 0.011);
+        border_col = vec3<f32>(0.12, 0.12, 0.15);
+    }
+
+    if (frame_kind < 3.5 && chrome_h > 2.0 && p.y < c_min.y) {
+        let bar_cy = f_min.y + bezel + chrome_h * 0.5;
+        let dot_r = clamp(chrome_h * 0.13, 3.0, 5.5);
+        let dot_start_x = f_min.x + bezel + chrome_h * 0.55;
+        let dot_gap = dot_r * 3.1;
+        for (var i: i32 = 0; i < 3; i = i + 1) {
+            let dc = vec2<f32>(dot_start_x + f32(i) * dot_gap, bar_cy);
+            let dd = length(p - dc) - dot_r;
+            let dc_cov = clamp(0.5 - dd, 0.0, 1.0);
+            col = mix(col, dot_col, dc_cov);
+        }
+        if (frame_kind > 2.5) {
+            let pill_w = clamp(f_size.x * 0.42, 120.0, 460.0);
+            let pill_h = clamp(chrome_h * 0.56, 16.0, 28.0);
+            let pill_c = vec2<f32>(f_center.x, bar_cy);
+            let pd = sd_rounded_box(p - pill_c, vec2<f32>(pill_w * 0.5, pill_h * 0.5), pill_h * 0.5);
+            let p_cov = clamp(0.5 - pd, 0.0, 1.0);
+            col = mix(col, vec3<f32>(0.032, 0.032, 0.042), p_cov);
+        }
+        if (p.y >= c_min.y - 1.0) {
+            col = divider_col;
+        }
+    }
+
+    if (frame_kind > 3.5) {
+        let notch_w = clamp(f_size.x * 0.2, 56.0, 120.0);
+        let notch_h = clamp(bezel * 0.42, 4.0, 8.0);
+        let notch_c = vec2<f32>(f_center.x, f_min.y + bezel * 0.52);
+        let nd = sd_rounded_box(p - notch_c, vec2<f32>(notch_w * 0.5, notch_h * 0.5), notch_h * 0.5);
+        col = mix(col, vec3<f32>(0.04, 0.04, 0.05), clamp(0.5 - nd, 0.0, 1.0));
+    }
+
+    let edge_cov = clamp(1.0 - abs(d_outer + 0.5), 0.0, 1.0);
+    col = mix(col, border_col, edge_cov * 0.85);
+    return vec4<f32>(col, cov);
+}
+
 fn compose_framed_and_overlays(out_px: vec2<f32>, content_rgb: vec3<f32>, content_mask: f32) -> vec3<f32> {
     let p = out_px + 0.5;
     let c_min = u.content_rect.xy;
     let c_max = u.content_rect.xy + u.content_rect.zw;
+    let frame_kind = u.device_frame.x;
+    let chrome_h = u.device_frame.y;
+    let bezel = u.device_frame.z;
+    let f_min = c_min - vec2<f32>(bezel, chrome_h + bezel);
+    let f_max = c_max + vec2<f32>(bezel, bezel);
+    let outer_r = select(u.frame_style.x, max(u.frame_style.x, bezel + 10.0), frame_kind > 3.5);
 
     var color: vec3<f32>;
     if (content_mask >= 0.9999) {
@@ -564,15 +658,26 @@ fn compose_framed_and_overlays(out_px: vec2<f32>, content_rgb: vec3<f32>, conten
         if (shadow_opacity > 1e-4 && u.frame_style.y > 0.001) {
             let shadow_cov = eval_rounded_box_shadow(
                 p,
-                c_min,
-                c_max,
-                u.frame_style.x,
+                f_min,
+                f_max,
+                outer_r,
                 u.frame_style.y,
                 u.frame_style.w,
             );
             bg = bg * (1.0 - clamp(shadow_cov * shadow_opacity, 0.0, 1.0));
         }
-        color = mix(bg, content_rgb, content_mask);
+        let frame_layer = eval_device_frame_layer(
+            p,
+            f_min,
+            f_max,
+            c_min,
+            frame_kind,
+            chrome_h,
+            bezel,
+            u.frame_style.x,
+        );
+        let base_under_content = mix(bg, frame_layer.rgb, frame_layer.a);
+        color = mix(base_under_content, content_rgb, content_mask);
     }
 
     let ripple_alpha = u.ripple_params.w;
@@ -628,7 +733,12 @@ fn eval_content_sdf_mask(out_px: vec2<f32>) -> f32 {
     }
     let half_size = 0.5 * u.content_rect.zw;
     let center = c_min + half_size;
-    let d = sd_rounded_box((out_px + 0.5) - center, half_size, radius);
+    let chrome_h = u.device_frame.y;
+    let d = select(
+        sd_rounded_box((out_px + 0.5) - center, half_size, radius),
+        sd_rounded_box_bottom((out_px + 0.5) - center, half_size, radius),
+        chrome_h > 0.5,
+    );
     return clamp(0.5 - d, 0.0, 1.0);
 }
 

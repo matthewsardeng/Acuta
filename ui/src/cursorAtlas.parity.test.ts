@@ -187,16 +187,16 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     expect([...premul]).toEqual([128, 64, 0, 128, 0, 0, 0, 0]);
   });
 
-  it("packs 256-byte framing, gradient, shadow, ripple, and cursor uniforms cleanly", () => {
+  it("packs 304-byte framing, crop, device-frame, gradient, shadow, ripple, and cursor uniforms cleanly", () => {
     const linearWhite = parseHexColorLinear("#ffffff");
     expect(linearWhite[0]).toBeCloseTo(1.0, 6);
 
     const u = computeCompositorUniforms(
+      3840,
+      2160,
       1920,
       1080,
-      1920,
-      1080,
-      2.0,
+      1.0,
       0.5,
       0.5,
       true,
@@ -206,6 +206,9 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
       0.35,
       {
         cornerRadiusPx: 16,
+        paddingSides: { top: 20, right: 40, bottom: 80, left: 100 },
+        crop: { left: 0.25, top: 0.1, right: 0.25, bottom: 0.1 },
+        deviceFrame: "browser",
         shadow: { blur: 32, opacity: 0.45, offsetY: 12 },
         background: {
           kind: "gradient",
@@ -216,8 +219,8 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
           ],
         },
         cursor: {
-          srcX: 960,
-          srcY: 540,
+          srcX: 1920,
+          srcY: 1080,
           baseSizeSrcPx: 32,
           scale: 1.0,
           alpha: 1.0,
@@ -227,8 +230,8 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
           isPremultiplied: true,
         },
         ripple: {
-          srcX: 960,
-          srcY: 540,
+          srcX: 1920,
+          srcY: 1080,
           radiusSrcPx: 24,
           alpha: 0.4,
         },
@@ -236,6 +239,7 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     );
 
     expect(u.byteLength).toBe(COMPOSITOR_UNIFORMS_BYTE_SIZE);
+    expect(u.byteLength).toBe(304);
     expect(u[20]).toBe(16);
     expect(u[21]).toBe(32);
     expect(u[22]).toBeCloseTo(0.45, 5);
@@ -246,5 +250,13 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     expect(u[56]).toBe(1.0);
     expect(u[57]).toBe(1.0);
     expect(u[63]).toBeCloseTo(0.4, 5);
+    expect(u[72]).toBe(3.0);
+    expect(u[73]).toBeGreaterThanOrEqual(30);
+    expect(u[4]).toBeGreaterThanOrEqual(100);
+    expect(u[5]).toBeGreaterThanOrEqual(20 + u[73]);
+    const sx0 = u[8] * (u[4] + 0.5) + u[10];
+    const sy0 = u[13] * (u[5] + 0.5) + u[14];
+    expect(Math.abs(sx0 - 960.5)).toBeLessThan(1.5);
+    expect(Math.abs(sy0 - 216.5)).toBeLessThan(1.5);
   });
 });

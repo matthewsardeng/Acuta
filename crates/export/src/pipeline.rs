@@ -29,10 +29,12 @@ use motion_core::{
 };
 use render::cursor_atlas::{select_cursor_bucket_px, VectorCursorKind};
 use render::{
-    compute_compositor_uniforms, is_camera_static_hold, parse_hex_color_linear, BackgroundKind,
-    BackgroundParams, ClickEffectStyle as RenderClickEffectStyle, CompositorParams,
-    CursorOverlayParams, LinearGradientStop, RippleOverlayParams, ShadowParams, UpscaleMode,
-    DEFAULT_RCAS_SHARPNESS,
+    compute_compositor_uniforms, compute_cropped_source_rect, is_camera_static_hold,
+    parse_hex_color_linear, resolve_aspect_dimensions,
+    AspectRatioPreset as RenderAspectRatioPreset, BackgroundKind, BackgroundParams,
+    ClickEffectStyle as RenderClickEffectStyle, CompositorParams, CursorOverlayParams,
+    DeviceFrameKind as RenderDeviceFrameKind, LinearGradientStop, PaddingInsets,
+    RippleOverlayParams, ShadowParams, SourceCropNorm, UpscaleMode, DEFAULT_RCAS_SHARPNESS,
 };
 use std::error::Error;
 use std::fmt;
@@ -42,9 +44,10 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Instant;
 use telemetry_format::{
-    read_recovering, ButtonAction, ClickEffectStyle, CursorRenderer, CursorShapeDef, EasingCurve,
-    FrameBackground, MarkerKind, ProjectFile, RecordingManifest, SystemCursorKind,
-    TelemetryTimeline, ZoomSegment, ZoomSegmentOrigin, ZoomTarget,
+    read_recovering, AspectRatioPreset, ButtonAction, ClickEffectStyle, CursorRenderer,
+    CursorShapeDef, DeviceFrameKind, EasingCurve, FrameBackground, MarkerKind, ProjectFile,
+    RecordingManifest, SystemCursorKind, TelemetryTimeline, ZoomSegment, ZoomSegmentOrigin,
+    ZoomTarget,
 };
 
 #[derive(Debug, Clone)]
@@ -255,6 +258,36 @@ where
         .output_height
         .unwrap_or(req.project.export.resolution.height)
         .max(16);
+    let render_aspect = match req.project.frame.aspect_ratio {
+        AspectRatioPreset::Ratio16x9 => RenderAspectRatioPreset::Ratio16x9,
+        AspectRatioPreset::Ratio9x16 => RenderAspectRatioPreset::Ratio9x16,
+        AspectRatioPreset::Ratio1x1 => RenderAspectRatioPreset::Ratio1x1,
+        AspectRatioPreset::Ratio4x5 => RenderAspectRatioPreset::Ratio4x5,
+        AspectRatioPreset::Ratio4x3 => RenderAspectRatioPreset::Ratio4x3,
+        AspectRatioPreset::Auto | AspectRatioPreset::Unknown => RenderAspectRatioPreset::Auto,
+    };
+    if req.output_width.is_none() && req.output_height.is_none() {
+        (out_w, out_h) = resolve_aspect_dimensions(render_aspect, out_w, out_h);
+    }
+    let render_crop = SourceCropNorm {
+        left: req.project.frame.crop.left as f32,
+        top: req.project.frame.crop.top as f32,
+        right: req.project.frame.crop.right as f32,
+        bottom: req.project.frame.crop.bottom as f32,
+    };
+    let render_padding_sides = req.project.frame.padding_sides.map(|p| PaddingInsets {
+        top: p.top as f32,
+        right: p.right as f32,
+        bottom: p.bottom as f32,
+        left: p.left as f32,
+    });
+    let render_device_frame = match req.project.frame.device_frame {
+        DeviceFrameKind::WindowDark => RenderDeviceFrameKind::WindowDark,
+        DeviceFrameKind::WindowLight => RenderDeviceFrameKind::WindowLight,
+        DeviceFrameKind::Browser => RenderDeviceFrameKind::Browser,
+        DeviceFrameKind::Phone => RenderDeviceFrameKind::Phone,
+        DeviceFrameKind::None | DeviceFrameKind::Unknown => RenderDeviceFrameKind::None,
+    };
     if req.preset == ExportPresetId::Gif {
         let max_w = req
             .gif_max_width
@@ -809,6 +842,9 @@ where
             center_norm_x: cam_cx_norm,
             center_norm_y: cam_cy_norm,
             padding_px: req.project.frame.padding_px as f32,
+            padding_sides: render_padding_sides,
+            crop: render_crop,
+            device_frame: render_device_frame,
             corner_radius_px: req.project.frame.corner_radius_px as f32,
             shadow: shadow_params,
             background: bg_params,
@@ -1199,7 +1235,17 @@ fn resolve_cursor_for_frame(
         return Ok((CursorOverlayParams::default(), None, None));
     }
 
-    let fit_scale = (out_w as f32 / src_w.max(1) as f32).min(out_h as f32 / src_h.max(1) as f32);
+    let (_, _, eff_w, eff_h) = compute_cropped_source_rect(
+        src_w,
+        src_h,
+        SourceCropNorm {
+            left: project.frame.crop.left as f32,
+            top: project.frame.crop.top as f32,
+            right: project.frame.crop.right as f32,
+            bottom: project.frame.crop.bottom as f32,
+        },
+    );
+    let fit_scale = (out_w as f32 / eff_w.max(1.0)).min(out_h as f32 / eff_h.max(1.0));
     let zoom_factor = if project.cursor.keep_size_constant_on_zoom {
         1.0
     } else {

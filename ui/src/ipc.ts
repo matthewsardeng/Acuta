@@ -483,11 +483,51 @@ export interface ShadowSettings {
   offset_y: number;
 }
 
+export type AspectRatioPreset =
+  | "auto"
+  | "ratio_16x9"
+  | "ratio_9x16"
+  | "ratio_1x1"
+  | "ratio_4x5"
+  | "ratio_4x3"
+  | "unknown";
+
+export type DeviceFrameKind =
+  | "none"
+  | "window_dark"
+  | "window_light"
+  | "browser"
+  | "phone"
+  | "unknown";
+
+export interface SourceCrop {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface PaddingSides {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface DesktopWallpaperInfo {
+  path: string;
+  media_url: string;
+}
+
 export interface FrameSettings {
   background: FrameBackground;
   padding_px: number;
+  padding_sides?: PaddingSides | null;
   corner_radius_px: number;
   shadow: ShadowSettings;
+  aspect_ratio?: AspectRatioPreset;
+  crop?: SourceCrop;
+  device_frame?: DeviceFrameKind;
 }
 
 export interface SystemAudioSettings {

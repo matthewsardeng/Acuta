@@ -308,13 +308,80 @@ impl Default for ShadowSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AspectRatioPreset {
+    #[default]
+    Auto,
+    #[serde(rename = "ratio_16x9")]
+    Ratio16x9,
+    #[serde(rename = "ratio_9x16")]
+    Ratio9x16,
+    #[serde(rename = "ratio_1x1")]
+    Ratio1x1,
+    #[serde(rename = "ratio_4x5")]
+    Ratio4x5,
+    #[serde(rename = "ratio_4x3")]
+    Ratio4x3,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceFrameKind {
+    #[default]
+    None,
+    WindowDark,
+    WindowLight,
+    Browser,
+    Phone,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceCrop {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl SourceCrop {
+    pub fn is_identity(&self) -> bool {
+        self.left.abs() < 1e-6
+            && self.top.abs() < 1e-6
+            && self.right.abs() < 1e-6
+            && self.bottom.abs() < 1e-6
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaddingSides {
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+    pub left: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FrameSettings {
     pub background: FrameBackground,
     pub padding_px: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding_sides: Option<PaddingSides>,
     pub corner_radius_px: u32,
     pub shadow: ShadowSettings,
+    #[serde(default)]
+    pub aspect_ratio: AspectRatioPreset,
+    #[serde(default)]
+    pub crop: SourceCrop,
+    #[serde(default)]
+    pub device_frame: DeviceFrameKind,
 }
 
 impl Default for FrameSettings {
@@ -322,8 +389,12 @@ impl Default for FrameSettings {
         Self {
             background: FrameBackground::default(),
             padding_px: 48,
+            padding_sides: None,
             corner_radius_px: 12,
             shadow: ShadowSettings::default(),
+            aspect_ratio: AspectRatioPreset::Auto,
+            crop: SourceCrop::default(),
+            device_frame: DeviceFrameKind::None,
         }
     }
 }
@@ -627,6 +698,45 @@ mod tests {
         v2.zoom.auto.triggers.zoom_mark = false;
         let json = serde_json::to_string(&v2).expect("serialize v2");
         let round: ProjectFile = serde_json::from_str(&json).expect("parse v2");
+        assert_eq!(round, v2);
+    }
+
+    #[test]
+    fn v1_1_project_loads_v2_framing_defaults_and_round_trips() {
+        let legacy_json = r##"{
+            "schema_version": 1,
+            "recording_path": "rec_v1_frame",
+            "frame": {
+                "background": { "kind": "solid", "color": "#141416" },
+                "padding_px": 32,
+                "corner_radius_px": 10,
+                "shadow": { "blur": 24.0, "opacity": 0.4, "offset_y": 8.0 }
+            }
+        }"##;
+        let parsed: ProjectFile = serde_json::from_str(legacy_json).expect("parse legacy frame");
+        assert_eq!(parsed.frame.aspect_ratio, AspectRatioPreset::Auto);
+        assert_eq!(parsed.frame.device_frame, DeviceFrameKind::None);
+        assert!(parsed.frame.crop.is_identity());
+        assert_eq!(parsed.frame.padding_sides, None);
+
+        let mut v2 = parsed;
+        v2.frame.aspect_ratio = AspectRatioPreset::Ratio9x16;
+        v2.frame.device_frame = DeviceFrameKind::Browser;
+        v2.frame.padding_sides = Some(PaddingSides {
+            top: 24,
+            right: 40,
+            bottom: 64,
+            left: 16,
+        });
+        v2.frame.crop = SourceCrop {
+            left: 0.1,
+            top: 0.05,
+            right: 0.1,
+            bottom: 0.15,
+        };
+        assert!(!v2.frame.crop.is_identity());
+        let json = serde_json::to_string(&v2).expect("serialize v2 frame");
+        let round: ProjectFile = serde_json::from_str(&json).expect("parse v2 frame");
         assert_eq!(round, v2);
     }
 }

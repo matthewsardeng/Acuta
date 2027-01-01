@@ -13,12 +13,21 @@ import type {
   EditorSelection,
   InspectorPanelKind,
 } from "../editorModel";
+import {
+  ASPECT_RATIO_PRESETS,
+  DEVICE_FRAME_OPTIONS,
+  STUDIO_WALLPAPER_PRESETS,
+  wallpaperPresetToBackground,
+} from "../framingPresets";
 import type {
   AutoZoomSettings,
   ClickEffectStyle,
+  DeviceFrameKind,
   EasingCurve,
   FrameBackground,
+  PaddingSides,
   ProjectFile,
+  SourceCrop,
   ZoomSegment,
 } from "../ipc";
 import {
@@ -27,6 +36,19 @@ import {
   springToSmoothness,
 } from "../motionCoreWasm";
 import type { BakedMotionTracks } from "../motionCoreWasm";
+import {
+  computeDeletedRanges,
+  getClipTrimBounds,
+  trimEndEdit,
+  trimStartEdit,
+} from "../timelineModel";
+import {
+  computeCroppedLosslessZoomLimit,
+  computeCroppedSourceRect,
+  exceedsLosslessZoom,
+  formatLosslessZoom,
+} from "../zoom";
+import { MicIcon, SpeakerIcon, TrimIcon, ZoomInIcon } from "./icons/Icons";
 
 const CLICK_EFFECT_SWATCHES = [
   "#FFFFFF",
@@ -35,14 +57,6 @@ const CLICK_EFFECT_SWATCHES = [
   "#2563EB",
   "#059669",
 ] as const;
-import {
-  computeDeletedRanges,
-  getClipTrimBounds,
-  trimEndEdit,
-  trimStartEdit,
-} from "../timelineModel";
-import { exceedsLosslessZoom, formatLosslessZoom } from "../zoom";
-import { MicIcon, SpeakerIcon, TrimIcon, ZoomInIcon } from "./icons/Icons";
 
 export { resolveInspectorPanel, type InspectorPanelKind };
 
@@ -81,10 +95,15 @@ export interface ContextualInspectorProps {
     mergeKey?: string,
   ) => void;
   onSelect: (sel: EditorSelection) => void;
+  cropEditMode?: boolean;
+  onToggleCropEditMode?: () => void;
+  onUseDesktopWallpaper?: () => void;
+  wallpaperNotice?: string | null;
 }
 
 export function ContextualInspector(props: ContextualInspectorProps) {
   const [showAdvancedSpring, setShowAdvancedSpring] = createSignal(false);
+  const [showPerSidePadding, setShowPerSidePadding] = createSignal(false);
 
   const activePanel = createMemo<InspectorPanelKind>(() =>
     resolveInspectorPanel(props.selection, props.project?.zoom.segments ?? []),
@@ -1471,6 +1490,108 @@ export function ContextualInspector(props: ContextualInspectorProps) {
             <Match when={activePanel() === "frame"}>
               <div class="inspector-section" data-panel="frame">
                 <h2 class="inspector-section__title">Frame</h2>
+                <div class="inspector-field">
+                  <span>Aspect Ratio</span>
+                  <fieldset
+                    class="settings-segment settings-segment--wrap"
+                    aria-label="Output aspect ratio"
+                  >
+                    <For each={ASPECT_RATIO_PRESETS}>
+                      {(opt) => (
+                        <button
+                          type="button"
+                          class="settings-segment__btn tabular-nums"
+                          aria-pressed={
+                            (p().frame.aspect_ratio ?? "auto") === opt.id
+                          }
+                          onClick={() =>
+                            props.onDispatch(
+                              updateFrameCommand(
+                                {
+                                  aspect_ratio: opt.id,
+                                },
+                                `Aspect ratio: ${opt.label}`,
+                              ),
+                            )
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      )}
+                    </For>
+                  </fieldset>
+                </div>
+                <label class="inspector-field">
+                  <span>Device Frame</span>
+                  <select
+                    value={p().frame.device_frame ?? "none"}
+                    onChange={(e) =>
+                      props.onDispatch(
+                        updateFrameCommand(
+                          {
+                            device_frame: e.currentTarget
+                              .value as DeviceFrameKind,
+                          },
+                          "Device frame",
+                        ),
+                      )
+                    }
+                  >
+                    <For each={DEVICE_FRAME_OPTIONS}>
+                      {(opt) => <option value={opt.id}>{opt.label}</option>}
+                    </For>
+                  </select>
+                </label>
+                <div class="inspector-field">
+                  <span>Studio Wallpapers</span>
+                  <div
+                    class="wallpaper-grid"
+                    role="group"
+                    aria-label="Studio wallpaper presets"
+                  >
+                    <For each={STUDIO_WALLPAPER_PRESETS}>
+                      {(wp) => (
+                        <button
+                          type="button"
+                          class="wallpaper-swatch"
+                          title={wp.label}
+                          aria-label={wp.label}
+                          onClick={() =>
+                            props.onDispatch(
+                              updateFrameCommand(
+                                {
+                                  background: wallpaperPresetToBackground(wp),
+                                },
+                                `Wallpaper: ${wp.label}`,
+                              ),
+                            )
+                          }
+                        >
+                          <span
+                            class="wallpaper-swatch__half"
+                            style={{ background: wp.startColor }}
+                          />
+                          <span
+                            class="wallpaper-swatch__half"
+                            style={{ background: wp.endColor }}
+                          />
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                  <Show when={props.onUseDesktopWallpaper}>
+                    <button
+                      type="button"
+                      class="bar-chip"
+                      onClick={() => props.onUseDesktopWallpaper?.()}
+                    >
+                      Use Desktop Wallpaper
+                    </button>
+                  </Show>
+                  <Show when={props.wallpaperNotice}>
+                    {(note) => <p class="inspector-section__note">{note()}</p>}
+                  </Show>
+                </div>
                 <label class="inspector-field">
                   <span>Background</span>
                   <select
@@ -1663,7 +1784,10 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                     onInput={(e) =>
                       props.onDispatch(
                         updateFrameCommand(
-                          { padding_px: Number(e.currentTarget.value) },
+                          {
+                            padding_px: Number(e.currentTarget.value),
+                            padding_sides: null,
+                          },
                           "Frame padding",
                           "frame.padding",
                         ),
@@ -1671,6 +1795,259 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                     }
                   />
                 </label>
+                <button
+                  type="button"
+                  class="bar-chip"
+                  aria-expanded={showPerSidePadding()}
+                  onClick={() => {
+                    const next = !showPerSidePadding();
+                    setShowPerSidePadding(next);
+                    if (next && !p().frame.padding_sides) {
+                      const pad = p().frame.padding_px;
+                      props.onDispatch(
+                        updateFrameCommand(
+                          {
+                            padding_sides: {
+                              top: pad,
+                              right: pad,
+                              bottom: pad,
+                              left: pad,
+                            },
+                          },
+                          "Enable per-side padding",
+                        ),
+                      );
+                    }
+                  }}
+                >
+                  {showPerSidePadding()
+                    ? "Hide per-side padding"
+                    : "Per-side padding…"}
+                </button>
+                <Show when={showPerSidePadding()}>
+                  {(() => {
+                    const sides = (): PaddingSides =>
+                      p().frame.padding_sides ?? {
+                        top: p().frame.padding_px,
+                        right: p().frame.padding_px,
+                        bottom: p().frame.padding_px,
+                        left: p().frame.padding_px,
+                      };
+                    const setSide = (side: keyof PaddingSides, val: number) => {
+                      const clamped = Math.max(0, Math.min(256, val || 0));
+                      props.onDispatch(
+                        updateFrameCommand(
+                          {
+                            padding_sides: { ...sides(), [side]: clamped },
+                          },
+                          `Padding ${side}`,
+                          `frame.padding.${side}`,
+                        ),
+                      );
+                    };
+                    return (
+                      <div class="inspector-field-grid">
+                        <label class="inspector-field">
+                          <span>Top (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={256}
+                            step={4}
+                            value={sides().top}
+                            onInput={(e) =>
+                              setSide("top", Number(e.currentTarget.value))
+                            }
+                          />
+                        </label>
+                        <label class="inspector-field">
+                          <span>Right (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={256}
+                            step={4}
+                            value={sides().right}
+                            onInput={(e) =>
+                              setSide("right", Number(e.currentTarget.value))
+                            }
+                          />
+                        </label>
+                        <label class="inspector-field">
+                          <span>Bottom (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={256}
+                            step={4}
+                            value={sides().bottom}
+                            onInput={(e) =>
+                              setSide("bottom", Number(e.currentTarget.value))
+                            }
+                          />
+                        </label>
+                        <label class="inspector-field">
+                          <span>Left (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={256}
+                            step={4}
+                            value={sides().left}
+                            onInput={(e) =>
+                              setSide("left", Number(e.currentTarget.value))
+                            }
+                          />
+                        </label>
+                      </div>
+                    );
+                  })()}
+                </Show>
+                <div class="inspector-subgroup">
+                  {(() => {
+                    const crop = (): SourceCrop =>
+                      p().frame.crop ?? {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                      };
+                    const effRect = () =>
+                      computeCroppedSourceRect(
+                        props.sourceDims.width,
+                        props.sourceDims.height,
+                        crop(),
+                      );
+                    const effZMax = () =>
+                      computeCroppedLosslessZoomLimit(
+                        props.sourceDims.width,
+                        props.sourceDims.height,
+                        crop(),
+                        props.exportDims.width,
+                        props.exportDims.height,
+                      );
+                    const setEdge = (edge: keyof SourceCrop, pct: number) => {
+                      const next = Math.max(
+                        0,
+                        Math.min(0.45, (pct || 0) / 100),
+                      );
+                      props.onDispatch(
+                        updateFrameCommand(
+                          { crop: { ...crop(), [edge]: next } },
+                          `Crop ${edge}`,
+                          `frame.crop.${edge}`,
+                        ),
+                      );
+                    };
+                    return (
+                      <>
+                        <div class="inspector-header">
+                          <span class="inspector-section__note tabular-nums">
+                            Crop: {effRect().width}&times;{effRect().height} px
+                            &middot; Sharp up to {effZMax().toFixed(2)}x
+                          </span>
+                        </div>
+                        <div class="inspector-field-grid">
+                          <Show when={props.onToggleCropEditMode}>
+                            <button
+                              type="button"
+                              class="bar-chip"
+                              aria-pressed={Boolean(props.cropEditMode)}
+                              onClick={() => props.onToggleCropEditMode?.()}
+                            >
+                              {props.cropEditMode
+                                ? "Done Cropping"
+                                : "Edit Crop"}
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            class="bar-chip"
+                            onClick={() =>
+                              props.onDispatch(
+                                updateFrameCommand(
+                                  {
+                                    crop: {
+                                      left: 0,
+                                      top: 0,
+                                      right: 0,
+                                      bottom: 0,
+                                    },
+                                  },
+                                  "Reset crop",
+                                ),
+                              )
+                            }
+                          >
+                            Reset Crop
+                          </button>
+                        </div>
+                        <div class="inspector-field-grid">
+                          <label class="inspector-field">
+                            <span class="tabular-nums">
+                              Left ({Math.round(crop().left * 100)}%)
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={45}
+                              step={1}
+                              value={Math.round(crop().left * 100)}
+                              onInput={(e) =>
+                                setEdge("left", Number(e.currentTarget.value))
+                              }
+                            />
+                          </label>
+                          <label class="inspector-field">
+                            <span class="tabular-nums">
+                              Top ({Math.round(crop().top * 100)}%)
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={45}
+                              step={1}
+                              value={Math.round(crop().top * 100)}
+                              onInput={(e) =>
+                                setEdge("top", Number(e.currentTarget.value))
+                              }
+                            />
+                          </label>
+                          <label class="inspector-field">
+                            <span class="tabular-nums">
+                              Right ({Math.round(crop().right * 100)}%)
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={45}
+                              step={1}
+                              value={Math.round(crop().right * 100)}
+                              onInput={(e) =>
+                                setEdge("right", Number(e.currentTarget.value))
+                              }
+                            />
+                          </label>
+                          <label class="inspector-field">
+                            <span class="tabular-nums">
+                              Bottom ({Math.round(crop().bottom * 100)}%)
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={45}
+                              step={1}
+                              value={Math.round(crop().bottom * 100)}
+                              onInput={(e) =>
+                                setEdge("bottom", Number(e.currentTarget.value))
+                              }
+                            />
+                          </label>
+                        </div>
+                      </>
+                    );
+                  })()}
+                </div>
                 <label class="inspector-field">
                   <span class="tabular-nums">
                     Corner Radius ({p().frame.corner_radius_px} px)

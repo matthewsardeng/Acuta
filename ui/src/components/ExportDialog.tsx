@@ -28,9 +28,10 @@ import type { ExportJobStatus, ProjectFile } from "../ipc";
 import { formatTimecodeUs } from "../telemetryDebugModel";
 import {
   assessExportResolutionPresets,
-  computeLosslessZoomLimit,
+  computeCroppedLosslessZoomLimit,
   exceedsLosslessZoom,
   getMaxProjectZoomScale,
+  resolveAspectDimensions,
 } from "../zoom";
 import { ExportIcon, StopIcon } from "./icons/Icons";
 
@@ -95,14 +96,19 @@ export function ExportDialog(props: ExportDialogProps) {
       resolutionOptions()[0],
   );
 
-  const effectiveDims = createMemo(() =>
-    resolveEffectiveOutputDimensions(
-      selectedPreset().id,
+  const effectiveDims = createMemo(() => {
+    const aspectDims = resolveAspectDimensions(
+      props.project.frame.aspect_ratio,
       props.project.export.resolution.width,
       props.project.export.resolution.height,
+    );
+    return resolveEffectiveOutputDimensions(
+      selectedPreset().id,
+      aspectDims.width,
+      aspectDims.height,
       selectedPreset().gifMaxWidth ?? DEFAULT_GIF_MAX_WIDTH,
-    ),
-  );
+    );
+  });
 
   const fpsOptions = createMemo(() =>
     getAvailableFpsOptions(selectedPreset().id, props.frameRateHint),
@@ -118,9 +124,10 @@ export function ExportDialog(props: ExportDialogProps) {
   });
 
   const effectiveZMax = createMemo(() =>
-    computeLosslessZoomLimit(
+    computeCroppedLosslessZoomLimit(
       props.sourceDims.width,
       props.sourceDims.height,
+      props.project.frame.crop,
       effectiveDims().width,
       effectiveDims().height,
     ),

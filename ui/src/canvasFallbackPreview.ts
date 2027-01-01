@@ -10,6 +10,20 @@ export interface CanvasFallbackFrameParams {
   centerNormX: number;
   centerNormY: number;
   paddingPx: number;
+  paddingSides?: {
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+  } | null;
+  crop?: { left: number; top: number; right: number; bottom: number };
+  deviceFrame?:
+    | "none"
+    | "window_dark"
+    | "window_light"
+    | "browser"
+    | "phone"
+    | "unknown";
   cursor?: {
     xNorm: number;
     yNorm: number;
@@ -72,26 +86,57 @@ export function renderCanvasFallbackFrame(
   ctx.fillStyle = params.bgColor || "#121214";
   ctx.fillRect(0, 0, cw, ch);
 
-  const pad = Math.max(0, params.paddingPx);
-  const availW = Math.max(16, cw - pad * 2);
-  const availH = Math.max(16, ch - pad * 2);
-  const aspect = video.videoWidth / video.videoHeight;
+  const padL = Math.max(0, params.paddingSides?.left ?? params.paddingPx);
+  const padR = Math.max(0, params.paddingSides?.right ?? params.paddingPx);
+  const padT = Math.max(0, params.paddingSides?.top ?? params.paddingPx);
+  const padB = Math.max(0, params.paddingSides?.bottom ?? params.paddingPx);
+  const chromeH =
+    params.deviceFrame === "browser"
+      ? 36
+      : params.deviceFrame === "window_dark" ||
+          params.deviceFrame === "window_light"
+        ? 28
+        : 0;
+  const bezel = params.deviceFrame === "phone" ? 14 : 0;
+  const availW = Math.max(16, cw - padL - padR - bezel * 2);
+  const availH = Math.max(16, ch - padT - padB - chromeH - bezel * 2);
+  const cropL = Math.min(0.45, Math.max(0, params.crop?.left ?? 0));
+  const cropR = Math.min(0.45, Math.max(0, params.crop?.right ?? 0));
+  const cropT = Math.min(0.45, Math.max(0, params.crop?.top ?? 0));
+  const cropB = Math.min(0.45, Math.max(0, params.crop?.bottom ?? 0));
+  const effX = cropL * video.videoWidth;
+  const effY = cropT * video.videoHeight;
+  const effW = Math.max(16, video.videoWidth * (1 - cropL - cropR));
+  const effH = Math.max(16, video.videoHeight * (1 - cropT - cropB));
+  const aspect = effW / effH;
   let drawW = availW;
   let drawH = drawW / aspect;
   if (drawH > availH) {
     drawH = availH;
     drawW = drawH * aspect;
   }
-  const drawX = (cw - drawW) / 2;
-  const drawY = (ch - drawH) / 2;
+  const drawX = padL + bezel + (availW - drawW) / 2;
+  const drawY = padT + bezel + chromeH + (availH - drawH) / 2;
+
+  const frameX = drawX - bezel;
+  const frameY = drawY - chromeH - bezel;
+  const frameW = drawW + bezel * 2;
+  const frameH = drawH + chromeH + bezel * 2;
 
   ctx.save();
   ctx.shadowColor = `rgba(0, 0, 0, ${Math.max(0, Math.min(1, params.shadowOpacity))})`;
   ctx.shadowBlur = Math.max(0, params.shadowBlurPx);
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = params.shadowOffsetYPx;
-  drawRoundedRectPath(ctx, drawX, drawY, drawW, drawH, params.cornerRadiusPx);
-  ctx.fillStyle = "#000000";
+  drawRoundedRectPath(
+    ctx,
+    frameX,
+    frameY,
+    frameW,
+    frameH,
+    params.cornerRadiusPx,
+  );
+  ctx.fillStyle = params.deviceFrame === "window_light" ? "#e8e8ee" : "#16161b";
   ctx.fill();
   ctx.restore();
 
@@ -100,12 +145,12 @@ export function renderCanvasFallbackFrame(
   ctx.clip();
 
   const zoom = Math.max(1, params.zoomScale);
-  const cropW = video.videoWidth / zoom;
-  const cropH = video.videoHeight / zoom;
+  const cropW = effW / zoom;
+  const cropH = effH / zoom;
   const cx = Math.max(0, Math.min(1, params.centerNormX)) * video.videoWidth;
   const cy = Math.max(0, Math.min(1, params.centerNormY)) * video.videoHeight;
-  const sx = Math.max(0, Math.min(video.videoWidth - cropW, cx - cropW / 2));
-  const sy = Math.max(0, Math.min(video.videoHeight - cropH, cy - cropH / 2));
+  const sx = Math.max(effX, Math.min(effX + effW - cropW, cx - cropW / 2));
+  const sy = Math.max(effY, Math.min(effY + effH - cropH, cy - cropH / 2));
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";

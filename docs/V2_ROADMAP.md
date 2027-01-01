@@ -13,19 +13,19 @@ Acuta 2.0 closes every feature gap with Recordly 2.0 while amplifying what makes
 
 ### Wave 1: Studio Core
 
-#### M1: Pro Cursor Physics, Multi-Style SDF Click Effects, Live Zoom Markers, Monochrome Light Theme
-- **Motion presets:** Rapid, Smooth, Gentle, and Off cursor motion presets built on Acuta's zero-phase forward-backward spring solver.
-- **Cursor dynamics:** Velocity-coupled directional sway, configurable click bounce, loop-cursor return blend for looping clips/GIFs, constant-size cursor on zoom toggle, and directional velocity-based motion blur rendered identically in WebGPU preview and native `wgpu` export.
-- **Multi-style analytic SDF click effects:** Ripple, Double Ring, Spotlight, and Burst with custom color swatches and color picker.
-- **Live zoom markers:** Global hotkey (`Ctrl+Alt+Z` on Windows/Linux, `Cmd+Option+Z` on macOS) and Recording Pill button emitting `MarkerKind::ZoomMark` into `telemetry.bin`, consumed deterministically by auto-zoom and shown on the timeline.
-- **Monochrome Light Theme:** Pure high-contrast `:root[data-theme="light"]` token set alongside dark mode and System preference, backed by automated WCAG 2.1 AA contrast tests.
+#### [x] M1: Pro Cursor Physics, Multi-Style SDF Click Effects, Live Zoom Markers, Monochrome Light Theme
+- [x] **Motion presets:** Rapid, Smooth, Gentle, and Off cursor motion presets built on Acuta's zero-phase forward-backward spring solver.
+- [x] **Cursor dynamics:** Velocity-coupled directional sway, configurable click bounce, loop-cursor return blend for looping clips/GIFs, constant-size cursor on zoom toggle, and directional velocity-based motion blur rendered identically in WebGPU preview and native `wgpu` export.
+- [x] **Multi-style analytic SDF click effects:** Ripple, Double Ring, Spotlight, and Burst with custom color swatches and color picker.
+- [x] **Live zoom markers:** Global hotkey (`Ctrl+Alt+Z` on Windows/Linux, `Cmd+Option+Z` on macOS) and Recording Pill button emitting `MarkerKind::ZoomMark` into `telemetry.bin`, consumed deterministically by auto-zoom and shown on the timeline.
+- [x] **Monochrome Light Theme:** Pure high-contrast `:root[data-theme="light"]` token set alongside dark mode and System preference, backed by automated WCAG 2.1 AA contrast tests.
 
-#### M2: Framing and Canvas Superpowers
-- **Aspect-ratio presets:** 16:9, 9:16, 1:1, 4:5, and 4:3 output presets.
-- **Pixel-exact interactive crop:** Fold crop bounds directly into the single WGSL source-to-output transform matrix so `Z_max` remains mathematically lossless without double resampling.
-- **Per-side padding:** Independent top, right, bottom, and left padding controls.
-- **Wallpapers:** Curated monochrome/studio wallpaper presets and OS desktop wallpaper import.
-- **Analytic device frames:** Window, minimal browser chrome, and device frame overlays evaluated analytically in WGSL.
+#### [x] M2: Framing and Canvas Superpowers
+- [x] **Aspect-ratio presets:** 16:9, 9:16, 1:1, 4:5, and 4:3 output presets.
+- [x] **Pixel-exact interactive crop:** Fold crop bounds directly into the single WGSL source-to-output transform matrix so `Z_max` remains mathematically lossless without double resampling.
+- [x] **Per-side padding:** Independent top, right, bottom, and left padding controls.
+- [x] **Wallpapers:** Curated monochrome/studio wallpaper presets and OS desktop wallpaper import.
+- [x] **Analytic device frames:** Window, minimal browser chrome, and device frame overlays evaluated analytically in WGSL.
 
 #### M3: Timeline and Audio Intelligence
 - **Real peak waveforms:** Rust-computed audio peak envelopes rendered directly on timeline tracks for mic and system audio.
