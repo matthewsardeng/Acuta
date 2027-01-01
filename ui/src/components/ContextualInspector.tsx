@@ -1,12 +1,16 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import {
+  removeAnnotationCommand,
+  removePrivacyMaskCommand,
   removeSpeedSegmentCommand,
   removeZoomSegmentCommand,
   resolveInspectorPanel,
+  updateAnnotationCommand,
   updateAudioCommand,
   updateCursorCommand,
   updateEditsCommand,
   updateFrameCommand,
+  updatePrivacyMaskCommand,
   updateSpeedSegmentCommand,
   updateZoomSegmentCommand,
 } from "../editorModel";
@@ -22,12 +26,14 @@ import {
   wallpaperPresetToBackground,
 } from "../framingPresets";
 import type {
+  AnnotationItem,
   AutoZoomSettings,
   ClickEffectStyle,
   DeviceFrameKind,
   EasingCurve,
   FrameBackground,
   PaddingSides,
+  PrivacyMask,
   ProjectFile,
   SilenceRange,
   SourceCrop,
@@ -53,6 +59,8 @@ import {
   formatLosslessZoom,
 } from "../zoom";
 import { MicIcon, SpeakerIcon, TrimIcon, ZoomInIcon } from "./icons/Icons";
+import { AnnotationInspectorSection } from "./inspector/AnnotationInspectorSection";
+import { PrivacyMaskInspectorSection } from "./inspector/PrivacyMaskInspectorSection";
 import { SilenceTrimSection } from "./inspector/SilenceTrimSection";
 import { SpeedInspectorSection } from "./inspector/SpeedInspectorSection";
 
@@ -122,6 +130,8 @@ export function ContextualInspector(props: ContextualInspectorProps) {
       props.selection,
       props.project?.zoom.segments ?? [],
       props.project?.speed_segments ?? [],
+      props.project?.privacy_masks ?? [],
+      props.project?.annotations ?? [],
     ),
   );
 
@@ -132,6 +142,24 @@ export function ContextualInspector(props: ContextualInspectorProps) {
       return null;
     }
     return (p.speed_segments ?? []).find((s) => s.id === sel.id) ?? null;
+  });
+
+  const selectedPrivacyMask = createMemo<PrivacyMask | null>(() => {
+    const sel = props.selection;
+    const p = props.project;
+    if (sel.kind !== "privacy_mask" || !p) {
+      return null;
+    }
+    return (p.privacy_masks ?? []).find((m) => m.id === sel.id) ?? null;
+  });
+
+  const selectedAnnotation = createMemo<AnnotationItem | null>(() => {
+    const sel = props.selection;
+    const p = props.project;
+    if (sel.kind !== "annotation" || !p) {
+      return null;
+    }
+    return (p.annotations ?? []).find((a) => a.id === sel.id) ?? null;
   });
 
   const selectedZoomSegment = createMemo<ZoomSegment | null>(() => {
@@ -2194,6 +2222,56 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                     }
                     onDelete={() => {
                       props.onDispatch(removeSpeedSegmentCommand(seg().id));
+                      props.onSelect({ kind: "clip" });
+                    }}
+                  />
+                )}
+              </Show>
+            </Match>
+
+            <Match when={activePanel() === "privacy_mask"}>
+              <Show when={selectedPrivacyMask()}>
+                {(mask) => (
+                  <PrivacyMaskInspectorSection
+                    mask={mask()}
+                    durationUs={props.durationUs}
+                    onUpdate={(patch, label, mergeKey) =>
+                      props.onDispatch(
+                        updatePrivacyMaskCommand(
+                          mask().id,
+                          patch,
+                          label,
+                          mergeKey,
+                        ),
+                      )
+                    }
+                    onDelete={() => {
+                      props.onDispatch(removePrivacyMaskCommand(mask().id));
+                      props.onSelect({ kind: "clip" });
+                    }}
+                  />
+                )}
+              </Show>
+            </Match>
+
+            <Match when={activePanel() === "annotation"}>
+              <Show when={selectedAnnotation()}>
+                {(annot) => (
+                  <AnnotationInspectorSection
+                    annotation={annot()}
+                    durationUs={props.durationUs}
+                    onUpdate={(patch, label, mergeKey) =>
+                      props.onDispatch(
+                        updateAnnotationCommand(
+                          annot().id,
+                          patch,
+                          label,
+                          mergeKey,
+                        ),
+                      )
+                    }
+                    onDelete={() => {
+                      props.onDispatch(removeAnnotationCommand(annot().id));
                       props.onSelect({ kind: "clip" });
                     }}
                   />

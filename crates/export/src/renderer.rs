@@ -125,6 +125,11 @@ pub struct NativeExportRenderer {
     bg_view: wgpu::TextureView,
     bg_img_dims: (u32, u32, u32),
 
+    overlay_tex: wgpu::Texture,
+    overlay_view: wgpu::TextureView,
+    overlay_dims: (u32, u32),
+    last_overlay_hash: u64,
+
     _empty_cursor_tex: wgpu::Texture,
     _empty_cursor_view: wgpu::TextureView,
     comp_linear_bg: wgpu::BindGroup,
@@ -145,6 +150,24 @@ impl NativeExportRenderer {
         out_width: u32,
         out_height: u32,
         bg_image_path: Option<&Path>,
+    ) -> Result<Self, String> {
+        Self::new_with_overlay(
+            src_width,
+            src_height,
+            out_width,
+            out_height,
+            bg_image_path,
+            false,
+        )
+    }
+
+    pub fn new_with_overlay(
+        src_width: u32,
+        src_height: u32,
+        out_width: u32,
+        out_height: u32,
+        bg_image_path: Option<&Path>,
+        enable_callout_overlay: bool,
     ) -> Result<Self, String> {
         let backends = if cfg!(target_os = "windows") {
             wgpu::Backends::DX12
@@ -446,6 +469,43 @@ impl NativeExportRenderer {
             dims: bg_img_dims,
         } = create_background_texture(&device, &queue, bg_image_path)?;
 
+        let (overlay_tex, overlay_view, overlay_dims) = if enable_callout_overlay {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("export_callout_overlay"),
+                size: wgpu::Extent3d {
+                    width: out_width,
+                    height: out_height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let zeros = vec![0u8; (out_width as usize) * (out_height as usize) * 4];
+            queue.write_texture(
+                tex.as_image_copy(),
+                &zeros,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(out_width * 4),
+                    rows_per_image: Some(out_height),
+                },
+                wgpu::Extent3d {
+                    width: out_width,
+                    height: out_height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let view = tex.create_view(&Default::default());
+            (tex, view, (out_width, out_height))
+        } else {
+            let (tex, view) = create_1x1_rgba_texture(&device, &queue);
+            (tex, view, (1, 1))
+        };
+
         let (empty_cursor_tex, empty_cursor_view) = create_1x1_rgba_texture(&device, &queue);
         let comp_linear_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("comp_linear_bg"),
@@ -475,6 +535,7 @@ impl NativeExportRenderer {
             &uniform_buf,
             &bg_view,
             &empty_cursor_view,
+            &overlay_view,
         );
 
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -523,6 +584,10 @@ impl NativeExportRenderer {
             _bg_tex: bg_tex,
             bg_view,
             bg_img_dims,
+            overlay_tex,
+            overlay_view,
+            overlay_dims,
+            last_overlay_hash: 0,
             _empty_cursor_tex: empty_cursor_tex,
             _empty_cursor_view: empty_cursor_view,
             comp_linear_bg,
@@ -542,6 +607,40 @@ impl NativeExportRenderer {
 
     pub fn background_image_dims(&self) -> (u32, u32, u32) {
         self.bg_img_dims
+    }
+
+    pub fn last_overlay_hash(&self) -> u64 {
+        self.last_overlay_hash
+    }
+
+    pub fn update_callout_overlay(&mut self, hash: u64, rgba_premul: &[u8]) -> Result<(), String> {
+        if hash == self.last_overlay_hash {
+            return Ok(());
+        }
+        let (w, h) = self.overlay_dims;
+        let expected = (w as usize) * (h as usize) * 4;
+        if rgba_premul.len() != expected {
+            return Err(format!(
+                "callout overlay byte length {} does not match expected {expected} ({w}x{h})",
+                rgba_premul.len()
+            ));
+        }
+        self.queue.write_texture(
+            self.overlay_tex.as_image_copy(),
+            rgba_premul,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.last_overlay_hash = hash;
+        Ok(())
     }
 
     pub fn adapter_luid(&self) -> Option<(i32, u32)> {
@@ -766,6 +865,7 @@ impl NativeExportRenderer {
                 &self.uniform_buf,
                 &self.bg_view,
                 &view,
+                &self.overlay_view,
             );
             self.vector_atlases.insert(
                 bucket_px,
@@ -838,6 +938,7 @@ impl NativeExportRenderer {
                 &self.uniform_buf,
                 &self.bg_view,
                 &view,
+                &self.overlay_view,
             );
             self.bitmap_cursors.insert(
                 key.to_string(),
@@ -1140,6 +1241,7 @@ fn create_compositor_bind_groups(
     uniform_buf: &wgpu::Buffer,
     bg_view: &wgpu::TextureView,
     cursor_view: &wgpu::TextureView,
+    overlay_view: &wgpu::TextureView,
 ) -> (wgpu::BindGroup, wgpu::BindGroup) {
     let comp_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("comp_bg"),
@@ -1164,6 +1266,10 @@ fn create_compositor_bind_groups(
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: wgpu::BindingResource::TextureView(cursor_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(overlay_view),
             },
         ],
     });
@@ -1190,6 +1296,10 @@ fn create_compositor_bind_groups(
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: wgpu::BindingResource::TextureView(cursor_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(overlay_view),
             },
         ],
     });

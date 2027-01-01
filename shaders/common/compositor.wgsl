@@ -34,6 +34,20 @@ struct CompositorUniforms {
     cursor_motion: vec4<f32>,
 
     device_frame: vec4<f32>,
+
+    overlay_counts: vec4<f32>,
+
+    mask_rects: array<vec4<f32>, 4>,
+
+    mask_styles: array<vec4<f32>, 4>,
+
+    mask_colors: array<vec4<f32>, 4>,
+
+    annot_geom: array<vec4<f32>, 4>,
+
+    annot_style: array<vec4<f32>, 4>,
+
+    annot_color: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -41,6 +55,7 @@ struct CompositorUniforms {
 @group(0) @binding(2) var<uniform> u: CompositorUniforms;
 @group(0) @binding(3) var bg_tex: texture_2d<f32>;
 @group(0) @binding(4) var cursor_tex: texture_2d<f32>;
+@group(0) @binding(5) var overlay_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -458,6 +473,160 @@ fn eval_rounded_box_shadow(
     return clamp(acc, 0.0, 1.0);
 }
 
+fn apply_privacy_masks(src_pos: vec2<f32>, base_rgb: vec3<f32>, s_max: f32) -> vec3<f32> {
+    let count = min(u32(max(u.overlay_counts.x, 0.0)), 4u);
+    if (count == 0u) {
+        return base_rgb;
+    }
+    var rgb = base_rgb;
+    let src_dims = max(u.dims.xy, vec2<f32>(1.0));
+    let aa_px = max(s_max, 1.0);
+    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+        if (i >= count) {
+            break;
+        }
+        let rect = u.mask_rects[i];
+        let style = u.mask_styles[i];
+        let kind = style.x;
+        if (kind < 0.5 || rect.z <= rect.x || rect.w <= rect.y) {
+            continue;
+        }
+        let half_size = 0.5 * (rect.zw - rect.xy);
+        let center = rect.xy + half_size;
+        let radius = style.z * max(s_max, 0.5);
+        let d = sd_rounded_box(src_pos - center, half_size, radius);
+        let cov = clamp(0.5 - d / aa_px, 0.0, 1.0);
+        if (cov <= 0.0) {
+            continue;
+        }
+        var masked = u.mask_colors[i].rgb;
+        if (kind < 1.5) {
+            let block = max(style.y, 4.0);
+            let snapped = (floor(src_pos / block) + 0.5) * block;
+            let m_uv = clamp(snapped / src_dims, vec2<f32>(0.0), vec2<f32>(1.0));
+            let mip = clamp(floor(log2(block)), 0.0, u.flags.y);
+            masked = textureSampleLevel(src_tex, linear_sampler, m_uv, mip).rgb;
+        } else if (kind < 2.5) {
+            let sigma = max(style.y * 0.5, 1.0);
+            let mip = clamp(log2(sigma), 0.0, u.flags.y);
+            let step_uv = vec2<f32>(style.y * 0.45) / src_dims;
+            let base_uv = clamp(src_pos / src_dims, vec2<f32>(0.0), vec2<f32>(1.0));
+            var acc = vec3<f32>(0.0);
+            acc = acc + textureSampleLevel(src_tex, linear_sampler, clamp(base_uv + vec2<f32>(-step_uv.x, -step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), mip).rgb * 0.075;
+            acc = acc + textureSampleLevel(src_tex, linear_sampler, clamp(base_uv + vec2<f32>(0.0, -step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), mip).rgb * 0.125;
+            acc = acc + textureSampleLevel(src_tex, linear_sampler, clamp(base_uv + vec2<f32>(step_uv.x, -step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), mip).rgb * 0.075;
+            acc = acc + textureSampleLevel(src_tex, linear_sampler, clamp(base_uv + vec2<f32>(-step_uv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), mip).rgb * 0.125;
+            acc = acc + textureSampleLevel(src_tex, linear_sampler, base_uv, mip).rgb * 0.200;
+            acc = acc + textureSampleLevel(src_tex, linear_sampler, clamp(base_uv + vec2<f32>(step_uv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), mip).rgb * 0.125;
+            acc = acc + textureSampleLevel(src_tex, linear_sampler, clamp(base_uv + vec2<f32>(-step_uv.x, step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), mip).rgb * 0.075;
+            acc = acc + textureSampleLevel(src_tex, linear_sampler, clamp(base_uv + vec2<f32>(0.0, step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), mip).rgb * 0.125;
+            acc = acc + textureSampleLevel(src_tex, linear_sampler, clamp(base_uv + vec2<f32>(step_uv.x, step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), mip).rgb * 0.075;
+            masked = acc;
+        }
+        rgb = mix(rgb, masked, cov);
+    }
+    return rgb;
+}
+
+fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let denom = max(dot(ba, ba), 1e-6);
+    let h = clamp(dot(pa, ba) / denom, 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+fn sd_triangle(p: vec2<f32>, p0: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>) -> f32 {
+    let e0 = p1 - p0;
+    let e1 = p2 - p1;
+    let e2 = p0 - p2;
+    let v0 = p - p0;
+    let v1 = p - p1;
+    let v2 = p - p2;
+    let pq0 = v0 - e0 * clamp(dot(v0, e0) / max(dot(e0, e0), 1e-6), 0.0, 1.0);
+    let pq1 = v1 - e1 * clamp(dot(v1, e1) / max(dot(e1, e1), 1e-6), 0.0, 1.0);
+    let pq2 = v2 - e2 * clamp(dot(v2, e2) / max(dot(e2, e2), 1e-6), 0.0, 1.0);
+    let s = sign(e0.x * e2.y - e0.y * e2.x);
+    let d0 = vec2<f32>(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x));
+    let d1 = vec2<f32>(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x));
+    let d2 = vec2<f32>(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x));
+    let d = min(min(d0, d1), d2);
+    return -sqrt(d.x) * sign(d.y);
+}
+
+fn eval_annotations(p: vec2<f32>, color_in: vec3<f32>, content_mask: f32) -> vec3<f32> {
+    let count = min(u32(max(u.overlay_counts.y, 0.0)), 4u);
+    if (count == 0u || content_mask <= 0.0) {
+        return color_in;
+    }
+    var col = color_in;
+    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+        if (i >= count) {
+            break;
+        }
+        let geom = u.annot_geom[i];
+        let style = u.annot_style[i];
+        let acol = u.annot_color[i];
+        let kind = style.x;
+        let opacity = acol.w * content_mask;
+        if (kind < 0.5 || opacity <= 1e-4) {
+            continue;
+        }
+        if (kind < 1.5) {
+            let a = geom.xy;
+            let b = geom.zw;
+            let dir_raw = b - a;
+            let len = length(dir_raw);
+            if (len < 2.0) {
+                continue;
+            }
+            let dir = dir_raw / len;
+            let perp = vec2<f32>(-dir.y, dir.x);
+            let stroke = max(style.y, 2.0);
+            let head_len = clamp(stroke * 4.2, 12.0, min(len * 0.6, 36.0));
+            let head_half_w = head_len * 0.56;
+            let shaft_end = b - dir * (head_len * 0.72);
+            let d_shaft = sd_segment(p, a, shaft_end) - stroke * 0.5;
+            let d_head = sd_triangle(p, b, b - dir * head_len + perp * head_half_w, b - dir * head_len - perp * head_half_w);
+            let d = min(d_shaft, d_head);
+            let halo = clamp(0.5 - (d - 1.5), 0.0, 1.0) * 0.45 * opacity;
+            col = mix(col, vec3<f32>(0.01, 0.01, 0.012), halo);
+            let cov = clamp(0.5 - d, 0.0, 1.0) * opacity;
+            col = mix(col, acol.rgb, cov);
+        } else if (kind < 2.5) {
+            let b_min = min(geom.xy, geom.zw);
+            let b_max = max(geom.xy, geom.zw);
+            if (b_max.x - b_min.x < 2.0 || b_max.y - b_min.y < 2.0) {
+                continue;
+            }
+            let half_s = 0.5 * (b_max - b_min);
+            let center = b_min + half_s;
+            let stroke = max(style.y, 2.0);
+            let d = sd_rounded_box(p - center, half_s, style.z);
+            let fill_cov = clamp(0.5 - d, 0.0, 1.0) * 0.1 * opacity;
+            col = mix(col, acol.rgb, fill_cov);
+            let ring_d = abs(d) - stroke * 0.5;
+            let ring_cov = clamp(0.5 - ring_d, 0.0, 1.0) * opacity;
+            col = mix(col, acol.rgb, ring_cov);
+        } else if (kind < 3.5) {
+            let b_min = min(geom.xy, geom.zw);
+            let b_max = max(geom.xy, geom.zw);
+            if (b_max.x - b_min.x < 4.0 || b_max.y - b_min.y < 4.0) {
+                continue;
+            }
+            let half_s = 0.5 * (b_max - b_min);
+            let center = b_min + half_s;
+            let d = sd_rounded_box(p - center, half_s, style.z);
+            let fill_cov = clamp(0.5 - d, 0.0, 1.0) * 0.9 * opacity;
+            col = mix(col, vec3<f32>(0.015, 0.015, 0.02), fill_cov);
+            let border_d = abs(d) - 0.75;
+            let border_cov = clamp(0.5 - border_d, 0.0, 1.0) * opacity;
+            col = mix(col, acol.rgb, border_cov);
+        }
+    }
+    return col;
+}
+
 fn sample_content_linear(out_px: vec2<f32>) -> vec3<f32> {
     let p = out_px + 0.5;
     let src_pos = vec2<f32>(
@@ -472,27 +641,28 @@ fn sample_content_linear(out_px: vec2<f32>) -> vec3<f32> {
     let is_static = u.flags.x > 0.5;
     let is_one_to_one = abs(sx - 1.0) < 1e-4 && abs(sy - 1.0) < 1e-4;
 
+    var rgb: vec3<f32>;
     if (is_static && is_one_to_one) {
         let max_coord = max(vec2<i32>(textureDimensions(src_tex, 0)) - vec2<i32>(1, 1), vec2<i32>(0, 0));
         let src_coord = clamp(vec2<i32>(round(src_pos - 0.5)), vec2<i32>(0, 0), max_coord);
-        return textureLoad(src_tex, src_coord, 0).rgb;
-    }
-
-    if (s_min < 1.0 - 1e-4) {
+        rgb = textureLoad(src_tex, src_coord, 0).rgb;
+    } else if (s_min < 1.0 - 1e-4) {
         if (u.flags.z >= 0.5) {
-            return sample_fsr1_easu(src_pos).rgb;
+            rgb = sample_fsr1_easu(src_pos).rgb;
+        } else if (is_static) {
+            rgb = sample_catmull_rom_16tap(src_pos / u.dims.xy, 0.0).rgb;
+        } else {
+            rgb = sample_catmull_rom_9tap(src_pos / u.dims.xy, 0.0).rgb;
         }
+    } else {
+        let mip = clamp(floor(log2(max(s_max, 1.0))), 0.0, u.flags.y);
         if (is_static) {
-            return sample_catmull_rom_16tap(src_pos / u.dims.xy, 0.0).rgb;
+            rgb = sample_catmull_rom_16tap(src_pos / u.dims.xy, mip).rgb;
+        } else {
+            rgb = sample_catmull_rom_9tap(src_pos / u.dims.xy, mip).rgb;
         }
-        return sample_catmull_rom_9tap(src_pos / u.dims.xy, 0.0).rgb;
     }
-
-    let mip = clamp(floor(log2(max(s_max, 1.0))), 0.0, u.flags.y);
-    if (is_static) {
-        return sample_catmull_rom_16tap(src_pos / u.dims.xy, mip).rgb;
-    }
-    return sample_catmull_rom_9tap(src_pos / u.dims.xy, mip).rgb;
+    return apply_privacy_masks(src_pos, rgb, s_max);
 }
 
 fn eval_click_effect(
@@ -678,6 +848,17 @@ fn compose_framed_and_overlays(out_px: vec2<f32>, content_rgb: vec3<f32>, conten
         );
         let base_under_content = mix(bg, frame_layer.rgb, frame_layer.a);
         color = mix(base_under_content, content_rgb, content_mask);
+    }
+
+    color = eval_annotations(p, color, content_mask);
+
+    if (u.overlay_counts.z > 0.5 && content_mask > 0.0) {
+        let o_uv = p / max(u.dims.zw, vec2<f32>(1.0));
+        let o_tex = textureSampleLevel(overlay_tex, linear_sampler, o_uv, 0.0);
+        if (o_tex.a > 1e-4) {
+            let o_srgb = clamp(o_tex.rgb / o_tex.a, vec3<f32>(0.0), vec3<f32>(1.0));
+            color = mix(color, comp_srgb_to_linear(o_srgb), clamp(o_tex.a * content_mask, 0.0, 1.0));
+        }
     }
 
     let ripple_alpha = u.ripple_params.w;

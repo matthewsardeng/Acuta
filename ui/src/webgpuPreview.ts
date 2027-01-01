@@ -5,9 +5,11 @@ import {
 } from "virtual:recorder-shaders";
 import { VECTOR_CURSOR_VIEWBOX_PX } from "./cursorAtlas";
 import type {
+  AnnotationItem,
   DeviceFrameKind,
   FrameBackground,
   PaddingSides,
+  PrivacyMask,
   SourceCrop,
 } from "./ipc";
 import type { BakedMotionTracks } from "./motionCoreWasm";
@@ -98,9 +100,147 @@ const GPU_TEX_RENDER_ATTACHMENT = 0x10;
 const GPU_BUF_UNIFORM = 0x40;
 const GPU_BUF_COPY_DST = 0x08;
 
-export const COMPOSITOR_UNIFORMS_BYTE_SIZE = 304;
+export const COMPOSITOR_UNIFORMS_BYTE_SIZE = 704;
 export const DEFAULT_RCAS_SHARPNESS = 0.35;
 export const ONE_TO_ONE_EPSILON = 1e-4;
+export const MAX_COMPOSITOR_MASKS = 4;
+export const MAX_COMPOSITOR_ANNOTATIONS = 4;
+
+export interface CalloutOverlayPlacement {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSizePx: number;
+  color: string;
+  text: string;
+}
+
+export function privacyMaskKindToFloat(
+  kind: PrivacyMask["kind"] | undefined,
+): number {
+  switch (kind) {
+    case "pixelate":
+      return 1.0;
+    case "blur":
+      return 2.0;
+    case "solid":
+      return 3.0;
+    default:
+      return 0.0;
+  }
+}
+
+export function annotationKindToFloat(
+  kind: AnnotationItem["kind"] | undefined,
+): number {
+  switch (kind) {
+    case "arrow":
+      return 1.0;
+    case "box":
+      return 2.0;
+    case "callout":
+      return 3.0;
+    default:
+      return 0.0;
+  }
+}
+
+export function rasterizeCalloutOverlayCanvas(
+  outW: number,
+  outH: number,
+  contentRect: readonly [number, number, number, number],
+  placements: ReadonlyArray<CalloutOverlayPlacement>,
+): Uint8Array | null {
+  const w = Math.max(1, Math.round(outW));
+  const h = Math.max(1, Math.round(outH));
+  const active = placements.filter(
+    (p) => p.text.trim().length > 0 && p.width > 4 && p.height > 4,
+  );
+  if (active.length === 0) {
+    return null;
+  }
+  const canvas =
+    typeof OffscreenCanvas !== "undefined"
+      ? new OffscreenCanvas(w, h)
+      : typeof document !== "undefined"
+        ? Object.assign(document.createElement("canvas"), {
+            width: w,
+            height: h,
+          })
+        : null;
+  if (!canvas) {
+    return null;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return null;
+  }
+  ctx.clearRect(0, 0, w, h);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(
+    contentRect[0],
+    contentRect[1],
+    Math.max(0, contentRect[2]),
+    Math.max(0, contentRect[3]),
+  );
+  ctx.clip();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  for (const p of active) {
+    const fontPx = Math.min(54, Math.max(10, Math.round(p.fontSizePx)));
+    const padX = Math.min(12, p.width * 0.14);
+    const maxW = Math.max(12, p.width - padX * 2);
+    ctx.font = `600 ${fontPx}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+    ctx.fillStyle = p.color || "#FFFFFF";
+
+    const words = p.text.trim().split(/\s+/);
+    const lines: Array<string> = [];
+    let cur = "";
+    for (const word of words) {
+      const candidate = cur ? `${cur} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxW || !cur) {
+        cur = candidate;
+      } else {
+        lines.push(cur);
+        cur = word;
+      }
+    }
+    if (cur) {
+      lines.push(cur);
+    }
+    const lineH = fontPx * 1.24;
+    const maxLines = Math.max(1, Math.floor((p.height - 8) / lineH));
+    const shown = lines.slice(0, maxLines);
+    const startY = p.y + p.height / 2 - ((shown.length - 1) * lineH) / 2;
+    for (let i = 0; i < shown.length; i += 1) {
+      ctx.fillText(shown[i], p.x + p.width / 2, startY + i * lineH, maxW);
+    }
+  }
+  ctx.restore();
+
+  const img = ctx.getImageData(0, 0, w, h);
+  const data = img.data;
+  const premul = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a === 255) {
+      premul[i] = data[i];
+      premul[i + 1] = data[i + 1];
+      premul[i + 2] = data[i + 2];
+      premul[i + 3] = 255;
+    } else if (a > 0) {
+      const f = a / 255;
+      premul[i] = Math.round(data[i] * f);
+      premul[i + 1] = Math.round(data[i + 1] * f);
+      premul[i + 2] = Math.round(data[i + 2] * f);
+      premul[i + 3] = a;
+    }
+  }
+  return premul;
+}
 
 export function deviceFrameKindToFloat(
   kind: DeviceFrameKind | undefined,
@@ -202,6 +342,9 @@ export interface CompositorFrameParams {
   bgImageDims?: { width: number; height: number; maxMip: number };
   cursor?: CompositorCursorInput;
   ripple?: CompositorRippleInput;
+  privacyMasks?: ReadonlyArray<PrivacyMask>;
+  annotations?: ReadonlyArray<AnnotationItem>;
+  hasCalloutOverlayTex?: boolean;
   isStatic?: boolean;
   upscaleMode?: UpscaleMode;
   rcasSharpness?: number;
@@ -380,6 +523,9 @@ export function computeCompositorUniforms(
     | "bgImageDims"
     | "cursor"
     | "ripple"
+    | "privacyMasks"
+    | "annotations"
+    | "hasCalloutOverlayTex"
   >,
   outBuf?: Float32Array,
 ): Float32Array {
@@ -580,7 +726,8 @@ export function computeCompositorUniforms(
     rippleProgress = Math.max(0, Math.min(1, extras.ripple.progress ?? 0));
   }
 
-  const out = outBuf && outBuf.length >= 76 ? outBuf : new Float32Array(76);
+  const out = outBuf && outBuf.length >= 176 ? outBuf : new Float32Array(176);
+  out.fill(0);
   out[0] = safeSrcW;
   out[1] = safeSrcH;
   out[2] = safeOutW;
@@ -672,6 +819,72 @@ export function computeCompositorUniforms(
   out[73] = chromeBarPx;
   out[74] = bezelPx;
   out[75] = 0.0;
+
+  const masks = (extras?.privacyMasks ?? []).slice(0, MAX_COMPOSITOR_MASKS);
+  const annots = (extras?.annotations ?? []).slice(
+    0,
+    MAX_COMPOSITOR_ANNOTATIONS,
+  );
+  out[76] = masks.length;
+  out[77] = annots.length;
+  out[78] = extras?.hasCalloutOverlayTex ? 1.0 : 0.0;
+  out[79] = 0.0;
+
+  for (let i = 0; i < masks.length; i += 1) {
+    const m = masks[i];
+    const mx = Math.min(1, Math.max(0, m.x));
+    const my = Math.min(1, Math.max(0, m.y));
+    const mw = Math.min(1 - mx, Math.max(0, m.width));
+    const mh = Math.min(1 - my, Math.max(0, m.height));
+    const rBase = 80 + i * 4;
+    out[rBase] = mx * safeSrcW;
+    out[rBase + 1] = my * safeSrcH;
+    out[rBase + 2] = (mx + mw) * safeSrcW;
+    out[rBase + 3] = (my + mh) * safeSrcH;
+
+    const sBase = 96 + i * 4;
+    out[sBase] = privacyMaskKindToFloat(m.kind);
+    out[sBase + 1] = Math.min(64, Math.max(2, m.strength || 18));
+    out[sBase + 2] = Math.min(64, Math.max(0, m.corner_radius_px || 0));
+    out[sBase + 3] = 0.0;
+
+    const [mr, mg, mb] = parseHexColorLinear(m.color || "#111214");
+    const cBase = 112 + i * 4;
+    out[cBase] = mr;
+    out[cBase + 1] = mg;
+    out[cBase + 2] = mb;
+    out[cBase + 3] = 1.0;
+  }
+
+  const strokeScale = 0.5 * (contentW / effW + contentH / effH);
+  for (let i = 0; i < annots.length; i += 1) {
+    const a = annots[i];
+    const sx0 = Math.min(1, Math.max(0, a.x)) * safeSrcW;
+    const sy0 = Math.min(1, Math.max(0, a.y)) * safeSrcH;
+    const sx1 = Math.min(1, Math.max(0, a.x2)) * safeSrcW;
+    const sy1 = Math.min(1, Math.max(0, a.y2)) * safeSrcH;
+    const gBase = 128 + i * 4;
+    out[gBase] = (sx0 - tx) * invSx;
+    out[gBase + 1] = (sy0 - ty) * invSy;
+    out[gBase + 2] = (sx1 - tx) * invSx;
+    out[gBase + 3] = (sy1 - ty) * invSy;
+
+    const sBase = 144 + i * 4;
+    out[sBase] = annotationKindToFloat(a.kind);
+    out[sBase + 1] = Math.max(
+      2.0,
+      Math.max(1.0, a.stroke_width_px || 4) * strokeScale,
+    );
+    out[sBase + 2] = a.kind === "callout" ? 10.0 : a.kind === "box" ? 8.0 : 0.0;
+    out[sBase + 3] = 0.0;
+
+    const [ar, ag, ab] = parseHexColorLinear(a.color || "#FFFFFF");
+    const cBase = 160 + i * 4;
+    out[cBase] = ar;
+    out[cBase + 1] = ag;
+    out[cBase + 2] = ab;
+    out[cBase + 3] = 1.0;
+  }
   return out;
 }
 
@@ -694,7 +907,7 @@ export class WebGpuPreviewRenderer {
   private linearSampler: unknown;
   private uniformBuf: GpuBufferLike;
 
-  private uniformScratch = new Float32Array(76);
+  private uniformScratch = new Float32Array(176);
   private workingTex: GpuTextureLike | null = null;
   private workingFullView: GpuTextureViewLike | null = null;
   private workingMipViews: Array<GpuTextureViewLike> = [];
@@ -722,6 +935,13 @@ export class WebGpuPreviewRenderer {
 
   private defaultCursorTex: GpuTextureLike;
   private defaultCursorView: GpuTextureViewLike;
+  private defaultOverlayTex: GpuTextureLike;
+  private defaultOverlayView: GpuTextureViewLike;
+  private overlayTex: GpuTextureLike | null = null;
+  private overlayView: GpuTextureViewLike | null = null;
+  private overlayW = 0;
+  private overlayH = 0;
+  private overlayKey: string | null = null;
   private cursorTexCache = new Map<
     string,
     { tex: GpuTextureLike; view: GpuTextureViewLike }
@@ -752,6 +972,7 @@ export class WebGpuPreviewRenderer {
     uniformBuf: GpuBufferLike,
     defaultBgTex: GpuTextureLike,
     defaultCursorTex: GpuTextureLike,
+    defaultOverlayTex: GpuTextureLike,
   ) {
     this.device = device;
     this.context = context;
@@ -767,6 +988,8 @@ export class WebGpuPreviewRenderer {
     this.defaultBgView = defaultBgTex.createView();
     this.defaultCursorTex = defaultCursorTex;
     this.defaultCursorView = defaultCursorTex.createView();
+    this.defaultOverlayTex = defaultOverlayTex;
+    this.defaultOverlayView = defaultOverlayTex.createView();
   }
 
   static async create(
@@ -915,6 +1138,19 @@ export class WebGpuPreviewRenderer {
       [1, 1],
     );
 
+    const defaultOverlayTex = device.createTexture({
+      size: [1, 1],
+      mipLevelCount: 1,
+      format: "rgba8unorm",
+      usage: GPU_TEX_TEXTURE_BINDING | GPU_TEX_COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: defaultOverlayTex },
+      new Uint8Array([0, 0, 0, 0]),
+      { bytesPerRow: 4, rowsPerImage: 1 },
+      [1, 1],
+    );
+
     return new WebGpuPreviewRenderer(
       device,
       context,
@@ -928,6 +1164,7 @@ export class WebGpuPreviewRenderer {
       uniformBuf,
       defaultBgTex,
       defaultCursorTex,
+      defaultOverlayTex,
     );
   }
 
@@ -1038,6 +1275,54 @@ export class WebGpuPreviewRenderer {
     this.bgImageH = 0;
     this.bgImageMipCount = 1;
     this.bgImageKey = null;
+    this.compBindGroup = null;
+    this.rcasBindGroup = null;
+  }
+
+  setOverlayRgba(
+    key: string,
+    width: number,
+    height: number,
+    rgbaPremul: Uint8Array,
+  ): void {
+    if (this.overlayKey === key && this.overlayTex) {
+      return;
+    }
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    if (!this.overlayTex || this.overlayW !== w || this.overlayH !== h) {
+      this.overlayTex?.destroy();
+      this.overlayTex = this.device.createTexture({
+        size: [w, h],
+        mipLevelCount: 1,
+        format: "rgba8unorm",
+        usage: GPU_TEX_TEXTURE_BINDING | GPU_TEX_COPY_DST,
+      });
+      this.overlayView = this.overlayTex.createView();
+      this.overlayW = w;
+      this.overlayH = h;
+      this.compBindGroup = null;
+      this.rcasBindGroup = null;
+    }
+    this.device.queue.writeTexture(
+      { texture: this.overlayTex },
+      rgbaPremul,
+      { bytesPerRow: w * 4, rowsPerImage: h },
+      [w, h],
+    );
+    this.overlayKey = key;
+  }
+
+  clearOverlay(): void {
+    if (this.overlayKey === null && !this.overlayTex) {
+      return;
+    }
+    this.overlayTex?.destroy();
+    this.overlayTex = null;
+    this.overlayView = null;
+    this.overlayW = 0;
+    this.overlayH = 0;
+    this.overlayKey = null;
     this.compBindGroup = null;
     this.rcasBindGroup = null;
   }
@@ -1233,6 +1518,11 @@ export class WebGpuPreviewRenderer {
         bgImageDims,
         cursor: params.cursor,
         ripple: params.ripple,
+        privacyMasks: params.privacyMasks,
+        annotations: params.annotations,
+        hasCalloutOverlayTex: Boolean(
+          params.hasCalloutOverlayTex && this.overlayView,
+        ),
       },
       this.uniformScratch,
     );
@@ -1321,6 +1611,10 @@ export class WebGpuPreviewRenderer {
     const activeCursorKey = cachedCursor
       ? (this.activeCursorKey ?? "__default_cur__")
       : "__default_cur__";
+    const activeOverlayView = this.overlayView ?? this.defaultOverlayView;
+    const activeOverlayKey = this.overlayView
+      ? `${this.overlayW}x${this.overlayH}`
+      : "__default_ovl__";
 
     const regime = classifyResamplingRegime(
       sx,
@@ -1362,7 +1656,7 @@ export class WebGpuPreviewRenderer {
       pc.draw(3);
       pc.end();
 
-      const rcasKey = `${this.rcasW}x${this.rcasH}|${activeBgKey}|${activeCursorKey}`;
+      const rcasKey = `${this.rcasW}x${this.rcasH}|${activeBgKey}|${activeCursorKey}|${activeOverlayKey}`;
       if (!this.rcasBindGroup || this.rcasBindGroupKey !== rcasKey) {
         this.rcasBindGroup = this.device.createBindGroup({
           layout: this.rcasPipe.getBindGroupLayout(0),
@@ -1372,6 +1666,7 @@ export class WebGpuPreviewRenderer {
             { binding: 2, resource: { buffer: this.uniformBuf } },
             { binding: 3, resource: activeBgView },
             { binding: 4, resource: activeCursorView },
+            { binding: 5, resource: activeOverlayView },
           ],
         });
         this.rcasBindGroupKey = rcasKey;
@@ -1390,7 +1685,7 @@ export class WebGpuPreviewRenderer {
       pr.draw(3);
       pr.end();
     } else {
-      const compKey = `${this.workingW}x${this.workingH}|${activeBgKey}|${activeCursorKey}`;
+      const compKey = `${this.workingW}x${this.workingH}|${activeBgKey}|${activeCursorKey}|${activeOverlayKey}`;
       if (!this.compBindGroup || this.compBindGroupKey !== compKey) {
         this.compBindGroup = this.device.createBindGroup({
           layout: this.compPipe.getBindGroupLayout(0),
@@ -1400,6 +1695,7 @@ export class WebGpuPreviewRenderer {
             { binding: 2, resource: { buffer: this.uniformBuf } },
             { binding: 3, resource: activeBgView },
             { binding: 4, resource: activeCursorView },
+            { binding: 5, resource: activeOverlayView },
           ],
         });
         this.compBindGroupKey = compKey;
@@ -1444,6 +1740,11 @@ export class WebGpuPreviewRenderer {
     this.cursorTexCache.clear();
     this.activeCursorKey = null;
     this.defaultCursorTex.destroy();
+    this.overlayTex?.destroy();
+    this.overlayTex = null;
+    this.overlayView = null;
+    this.overlayKey = null;
+    this.defaultOverlayTex.destroy();
     this.compBindGroup = null;
     this.compLinearBindGroup = null;
     this.rcasBindGroup = null;

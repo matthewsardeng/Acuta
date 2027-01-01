@@ -27,14 +27,19 @@ use motion_core::{
     CameraZoomTarget, CursorBakeConfig, CursorMotionTracks, EasingCurve as MotionEasingCurve,
     ZoomEaseSpec,
 };
+use render::callout_text::{
+    callout_placements_hash, rasterize_callout_overlay, CalloutTextPlacement,
+};
 use render::cursor_atlas::{select_cursor_bucket_px, VectorCursorKind};
 use render::{
     compute_compositor_uniforms, compute_cropped_source_rect, is_camera_static_hold,
-    parse_hex_color_linear, resolve_aspect_dimensions,
-    AspectRatioPreset as RenderAspectRatioPreset, BackgroundKind, BackgroundParams,
-    ClickEffectStyle as RenderClickEffectStyle, CompositorParams, CursorOverlayParams,
-    DeviceFrameKind as RenderDeviceFrameKind, LinearGradientStop, PaddingInsets,
+    parse_hex_color_linear, resolve_aspect_dimensions, AnnotationKind as RenderAnnotationKind,
+    AnnotationOverlayParams, AspectRatioPreset as RenderAspectRatioPreset, BackgroundKind,
+    BackgroundParams, ClickEffectStyle as RenderClickEffectStyle, CompositorParams,
+    CursorOverlayParams, DeviceFrameKind as RenderDeviceFrameKind, LinearGradientStop,
+    PaddingInsets, PrivacyMaskKind as RenderPrivacyMaskKind, PrivacyMaskOverlayParams,
     RippleOverlayParams, ShadowParams, SourceCropNorm, UpscaleMode, DEFAULT_RCAS_SHARPNESS,
+    MAX_ANNOTATIONS, MAX_PRIVACY_MASKS,
 };
 use std::error::Error;
 use std::fmt;
@@ -44,10 +49,10 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Instant;
 use telemetry_format::{
-    read_recovering, AspectRatioPreset, ButtonAction, ClickEffectStyle, CursorRenderer,
-    CursorShapeDef, DeviceFrameKind, EasingCurve, FrameBackground, MarkerKind, ProjectFile,
-    RecordingManifest, SystemCursorKind, TelemetryTimeline, ZoomSegment, ZoomSegmentOrigin,
-    ZoomTarget,
+    read_recovering, AnnotationKind, AspectRatioPreset, ButtonAction, ClickEffectStyle,
+    CursorRenderer, CursorShapeDef, DeviceFrameKind, EasingCurve, FrameBackground, MarkerKind,
+    PrivacyMaskKind, ProjectFile, RecordingManifest, SystemCursorKind, TelemetryTimeline,
+    ZoomSegment, ZoomSegmentOrigin, ZoomTarget,
 };
 
 #[derive(Debug, Clone)]
@@ -317,16 +322,36 @@ where
         .filter(|v| v.width >= 16 && v.height >= 16)
         .map(|v| (v.width, v.height));
 
+    let has_text_callouts = req
+        .project
+        .annotations
+        .iter()
+        .any(|a| a.kind == AnnotationKind::Callout && !a.text.trim().is_empty());
+
     let (mut renderer, decoder, src_w, src_h) = if let Some((mw, mh)) = manifest_dims {
-        let mut r = NativeExportRenderer::new(mw, mh, out_w, out_h, bg_image_path.as_deref())
-            .map_err(ExportError::Render)?;
+        let mut r = NativeExportRenderer::new_with_overlay(
+            mw,
+            mh,
+            out_w,
+            out_h,
+            bg_image_path.as_deref(),
+            has_text_callouts,
+        )
+        .map_err(ExportError::Render)?;
         let dec = FfmpegVideoDecoder::open_with_adapter(&video_path, r.adapter_luid())
             .map_err(|e| ExportError::Decode(e.to_string()))?;
         let dw = dec.width().max(mw);
         let dh = dec.height().max(mh);
         if dw != mw || dh != mh {
-            r = NativeExportRenderer::new(dw, dh, out_w, out_h, bg_image_path.as_deref())
-                .map_err(ExportError::Render)?;
+            r = NativeExportRenderer::new_with_overlay(
+                dw,
+                dh,
+                out_w,
+                out_h,
+                bg_image_path.as_deref(),
+                has_text_callouts,
+            )
+            .map_err(ExportError::Render)?;
         }
         (r, dec, dw, dh)
     } else {
@@ -339,8 +364,15 @@ where
                 "source video reported 0x0 dimensions".to_string(),
             ));
         }
-        let r = NativeExportRenderer::new(dw, dh, out_w, out_h, bg_image_path.as_deref())
-            .map_err(ExportError::Render)?;
+        let r = NativeExportRenderer::new_with_overlay(
+            dw,
+            dh,
+            out_w,
+            out_h,
+            bg_image_path.as_deref(),
+            has_text_callouts,
+        )
+        .map_err(ExportError::Render)?;
         (r, dec, dw, dh)
     };
     let used_d3d11va_decode = decoder.using_d3d11va();
@@ -843,6 +875,61 @@ where
             RippleOverlayParams::default()
         };
 
+        let mut privacy_masks = [PrivacyMaskOverlayParams::default(); MAX_PRIVACY_MASKS];
+        let mut privacy_mask_count = 0u8;
+        for m in req
+            .project
+            .privacy_masks
+            .iter()
+            .filter(|m| m.start_us <= src_t_us && src_t_us <= m.end_us && m.end_us > m.start_us)
+            .take(MAX_PRIVACY_MASKS)
+        {
+            let kind = match m.kind {
+                PrivacyMaskKind::Pixelate | PrivacyMaskKind::Unknown => {
+                    RenderPrivacyMaskKind::Pixelate
+                }
+                PrivacyMaskKind::Blur => RenderPrivacyMaskKind::Blur,
+                PrivacyMaskKind::Solid => RenderPrivacyMaskKind::Solid,
+            };
+            privacy_masks[usize::from(privacy_mask_count)] = PrivacyMaskOverlayParams {
+                kind,
+                norm_rect: [m.x as f32, m.y as f32, m.width as f32, m.height as f32],
+                strength_px: m.strength as f32,
+                corner_radius_px: m.corner_radius_px as f32,
+                color_linear: parse_hex_color_linear(&m.color),
+            };
+            privacy_mask_count += 1;
+        }
+
+        let mut annotations = [AnnotationOverlayParams::default(); MAX_ANNOTATIONS];
+        let mut active_callouts = Vec::new();
+        let mut annotation_count = 0u8;
+        for a in req
+            .project
+            .annotations
+            .iter()
+            .filter(|a| a.start_us <= src_t_us && src_t_us <= a.end_us && a.end_us > a.start_us)
+            .take(MAX_ANNOTATIONS)
+        {
+            let kind = match a.kind {
+                AnnotationKind::Arrow | AnnotationKind::Unknown => RenderAnnotationKind::Arrow,
+                AnnotationKind::Box => RenderAnnotationKind::Box,
+                AnnotationKind::Callout => RenderAnnotationKind::Callout,
+            };
+            annotations[usize::from(annotation_count)] = AnnotationOverlayParams {
+                kind,
+                norm_p0: [a.x as f32, a.y as f32],
+                norm_p1: [a.x2 as f32, a.y2 as f32],
+                stroke_width_px: a.stroke_width_px as f32,
+                color_linear: parse_hex_color_linear(&a.color),
+                opacity: 1.0,
+            };
+            if a.kind == AnnotationKind::Callout && !a.text.trim().is_empty() {
+                active_callouts.push(a);
+            }
+            annotation_count += 1;
+        }
+
         let uniforms = compute_compositor_uniforms(CompositorParams {
             src_width: src_w,
             src_height: src_h,
@@ -860,11 +947,55 @@ where
             background: bg_params,
             cursor: cursor_overlay,
             ripple: ripple_overlay,
+            privacy_masks,
+            privacy_mask_count,
+            annotations,
+            annotation_count,
+            has_callout_overlay_tex: has_text_callouts && !active_callouts.is_empty(),
             is_static,
             max_mip: renderer.max_mip(),
             upscale_mode: req.upscale_mode,
             rcas_sharpness: req.rcas_sharpness,
         });
+
+        if has_text_callouts {
+            let (_, _, eff_w, eff_h) = compute_cropped_source_rect(src_w, src_h, render_crop);
+            let font_scale = 0.5
+                * (uniforms.content_rect[2] / eff_w.max(1.0)
+                    + uniforms.content_rect[3] / eff_h.max(1.0));
+            let placements: Vec<CalloutTextPlacement> = active_callouts
+                .iter()
+                .map(|a| {
+                    let (p0x, p0y) = uniforms
+                        .map_source_to_output(a.x as f32 * src_w as f32, a.y as f32 * src_h as f32);
+                    let (p1x, p1y) = uniforms.map_source_to_output(
+                        a.x2 as f32 * src_w as f32,
+                        a.y2 as f32 * src_h as f32,
+                    );
+                    let x = p0x.min(p1x);
+                    let y = p0y.min(p1y);
+                    CalloutTextPlacement {
+                        x,
+                        y,
+                        width: (p1x - p0x).abs(),
+                        height: (p1y - p0y).abs(),
+                        font_size_px: (a.font_size_px as f32 * font_scale).clamp(11.0, 54.0),
+                        color_hex: a.color.clone(),
+                        text: a.text.clone(),
+                    }
+                })
+                .collect();
+            let overlay_hash =
+                callout_placements_hash(out_w, out_h, uniforms.content_rect, &placements);
+            if overlay_hash != renderer.last_overlay_hash() {
+                let rgba =
+                    rasterize_callout_overlay(out_w, out_h, uniforms.content_rect, &placements)
+                        .map_err(ExportError::Render)?;
+                renderer
+                    .update_callout_overlay(overlay_hash, &rgba)
+                    .map_err(ExportError::Render)?;
+            }
+        }
 
         #[cfg(target_os = "windows")]
         let submit_shared = output_producer.is_some();

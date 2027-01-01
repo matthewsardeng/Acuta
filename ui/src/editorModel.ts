@@ -1,10 +1,12 @@
 import type {
+  AnnotationItem,
   AudioProjectSettings,
   AutoZoomSettings,
   CursorSettings,
   EditRange,
   EditorProjectWorkspace,
   FrameSettings,
+  PrivacyMask,
   ProjectFile,
   SpeedSegment,
   ZoomSegment,
@@ -18,6 +20,8 @@ export type EditorSelection =
   | { kind: "clip" }
   | { kind: "zoom_segment"; id: string }
   | { kind: "speed_segment"; id: string }
+  | { kind: "privacy_mask"; id: string }
+  | { kind: "annotation"; id: string }
   | { kind: "cursor" }
   | { kind: "frame" }
   | { kind: "audio" };
@@ -28,6 +32,8 @@ export function resolveInspectorPanel(
   selection: EditorSelection,
   zoomSegments: ReadonlyArray<ZoomSegment>,
   speedSegments?: ReadonlyArray<SpeedSegment>,
+  privacyMasks?: ReadonlyArray<PrivacyMask>,
+  annotations?: ReadonlyArray<AnnotationItem>,
 ): InspectorPanelKind {
   if (selection.kind === "zoom_segment") {
     return zoomSegments.some((s) => s.id === selection.id)
@@ -37,6 +43,16 @@ export function resolveInspectorPanel(
   if (selection.kind === "speed_segment") {
     return (speedSegments ?? []).some((s) => s.id === selection.id)
       ? "speed_segment"
+      : "clip";
+  }
+  if (selection.kind === "privacy_mask") {
+    return (privacyMasks ?? []).some((m) => m.id === selection.id)
+      ? "privacy_mask"
+      : "clip";
+  }
+  if (selection.kind === "annotation") {
+    return (annotations ?? []).some((a) => a.id === selection.id)
+      ? "annotation"
       : "clip";
   }
   return selection.kind;
@@ -193,6 +209,84 @@ export function removeSpeedSegmentCommand(id: string): EditorCommand {
     draft.speed_segments = (draft.speed_segments ?? []).filter(
       (s) => s.id !== id,
     );
+  });
+}
+
+export function addPrivacyMaskCommand(mask: PrivacyMask): EditorCommand {
+  const copy = structuredClone(mask);
+  return createPatchProjectCommand("Add privacy mask", (draft) => {
+    const next = [...(draft.privacy_masks ?? []), structuredClone(copy)];
+    next.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+    draft.privacy_masks = next;
+  });
+}
+
+export function updatePrivacyMaskCommand(
+  id: string,
+  patch: Partial<PrivacyMask>,
+  label = "Update privacy mask",
+  mergeKey?: string,
+): EditorCommand {
+  const patchCopy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      const list = draft.privacy_masks ?? [];
+      const idx = list.findIndex((m) => m.id === id);
+      if (idx === -1) {
+        return;
+      }
+      list[idx] = { ...list[idx], ...structuredClone(patchCopy) };
+      list.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+      draft.privacy_masks = list;
+    },
+    mergeKey,
+  );
+}
+
+export function removePrivacyMaskCommand(id: string): EditorCommand {
+  return createPatchProjectCommand("Delete privacy mask", (draft) => {
+    draft.privacy_masks = (draft.privacy_masks ?? []).filter(
+      (m) => m.id !== id,
+    );
+  });
+}
+
+export function addAnnotationCommand(item: AnnotationItem): EditorCommand {
+  const copy = structuredClone(item);
+  return createPatchProjectCommand("Add annotation", (draft) => {
+    const next = [...(draft.annotations ?? []), structuredClone(copy)];
+    next.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+    draft.annotations = next;
+  });
+}
+
+export function updateAnnotationCommand(
+  id: string,
+  patch: Partial<AnnotationItem>,
+  label = "Update annotation",
+  mergeKey?: string,
+): EditorCommand {
+  const patchCopy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      const list = draft.annotations ?? [];
+      const idx = list.findIndex((a) => a.id === id);
+      if (idx === -1) {
+        return;
+      }
+      list[idx] = { ...list[idx], ...structuredClone(patchCopy) };
+      list.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+      draft.annotations = list;
+    },
+    mergeKey,
+  );
+}
+
+export function removeAnnotationCommand(id: string): EditorCommand {
+  return createPatchProjectCommand("Delete annotation", (draft) => {
+    draft.annotations = (draft.annotations ?? []).filter((a) => a.id !== id);
   });
 }
 
@@ -582,6 +676,8 @@ export function createSyntheticEditorWorkspace(): EditorProjectWorkspace {
       recording_path: "synthetic://rec_2026-12-05_demo",
       edits: [{ src_in_us: 0, src_out_us: durationUs }],
       speed_segments: [],
+      privacy_masks: [],
+      annotations: [],
       cursor: {
         renderer: "vector",
         size: 1.0,

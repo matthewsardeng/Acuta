@@ -7,6 +7,12 @@ import {
   onCleanup,
   onMount,
 } from "solid-js";
+import {
+  activeAnnotationsAtUs,
+  activePrivacyMasksAtUs,
+  createDefaultAnnotation,
+  createDefaultPrivacyMask,
+} from "../annotationModel";
 import { AudioPlaybackEngine } from "../audioPlayback";
 import {
   RenderCursorAtlasWasm,
@@ -18,15 +24,22 @@ import type { DecodedCursorBitmap } from "../cursorAtlas";
 import {
   CommandStack,
   DebouncedAutosaver,
+  addAnnotationCommand,
+  addPrivacyMaskCommand,
   addSpeedSegmentCommand,
   addZoomSegmentCommand,
   createSyntheticEditorWorkspace,
   regenerateAutoZoomCommand,
+  removeAnnotationCommand,
+  removePrivacyMaskCommand,
   removeSpeedSegmentCommand,
   removeZoomSegmentCommand,
+  updateAnnotationCommand,
   updateEditsCommand,
   updateExportCommand,
   updateFrameCommand,
+  updatePrivacyMaskCommand,
+  updateSpeedSegmentCommand,
   updateZoomSegmentCommand,
 } from "../editorModel";
 import type {
@@ -89,11 +102,14 @@ import { formatTimecodeUs } from "../telemetryDebugModel";
 import { getClipTrimBounds, resolvePlaybackSourceTime } from "../timelineModel";
 import {
   WebGpuPreviewRenderer,
+  computeCompositorUniforms,
   computeEffectiveCursorPx,
   isCameraStaticHold,
   isWebGpuAvailable,
+  rasterizeCalloutOverlayCanvas,
 } from "../webgpuPreview";
 import type {
+  CalloutOverlayPlacement,
   CompositorCursorInput,
   CompositorRippleInput,
 } from "../webgpuPreview";
@@ -293,6 +309,111 @@ export function EditorShell() {
     null,
   );
   let cropOverlayRef: HTMLDivElement | undefined;
+  let overlayHandleRef: HTMLDivElement | undefined;
+
+  const beginPrivacyMaskDrag = (
+    maskId: string,
+    mode: "move" | "resize",
+    ev: PointerEvent,
+  ) => {
+    const p = project();
+    const mask = (p?.privacy_masks ?? []).find((m) => m.id === maskId);
+    const box = overlayHandleRef?.getBoundingClientRect();
+    if (!mask || !box || box.width <= 0 || box.height <= 0) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const start = { ...mask };
+    const onMove = (m: PointerEvent) => {
+      const dx = (m.clientX - startX) / box.width;
+      const dy = (m.clientY - startY) / box.height;
+      if (mode === "move") {
+        const nx = Math.max(0, Math.min(1 - start.width, start.x + dx));
+        const ny = Math.max(0, Math.min(1 - start.height, start.y + dy));
+        dispatchCommand(
+          updatePrivacyMaskCommand(
+            maskId,
+            { x: nx, y: ny },
+            "Move privacy mask",
+            `mask.${maskId}.move`,
+          ),
+        );
+      } else {
+        const nw = Math.max(0.03, Math.min(1 - start.x, start.width + dx));
+        const nh = Math.max(0.03, Math.min(1 - start.y, start.height + dy));
+        dispatchCommand(
+          updatePrivacyMaskCommand(
+            maskId,
+            { width: nw, height: nh },
+            "Resize privacy mask",
+            `mask.${maskId}.resize`,
+          ),
+        );
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const beginAnnotationPointDrag = (
+    annotId: string,
+    point: "p0" | "p1",
+    ev: PointerEvent,
+  ) => {
+    const p = project();
+    const annot = (p?.annotations ?? []).find((a) => a.id === annotId);
+    const box = overlayHandleRef?.getBoundingClientRect();
+    if (!annot || !box || box.width <= 0 || box.height <= 0) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const base = { x: annot.x, y: annot.y, x2: annot.x2, y2: annot.y2 };
+    const onMove = (m: PointerEvent) => {
+      const dx = (m.clientX - startX) / box.width;
+      const dy = (m.clientY - startY) / box.height;
+      if (point === "p0") {
+        dispatchCommand(
+          updateAnnotationCommand(
+            annotId,
+            {
+              x: Math.max(0, Math.min(1, base.x + dx)),
+              y: Math.max(0, Math.min(1, base.y + dy)),
+            },
+            "Move annotation start",
+            `annot.${annotId}.p0`,
+          ),
+        );
+      } else {
+        dispatchCommand(
+          updateAnnotationCommand(
+            annotId,
+            {
+              x2: Math.max(0, Math.min(1, base.x2 + dx)),
+              y2: Math.max(0, Math.min(1, base.y2 + dy)),
+            },
+            "Move annotation end",
+            `annot.${annotId}.p1`,
+          ),
+        );
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
 
   const useDesktopWallpaper = async () => {
     if (!isTauriRuntime()) {
@@ -703,6 +824,94 @@ export function EditorShell() {
               }
             : undefined;
           const background = frameCfg?.background;
+          const activeMasks = activePrivacyMasksAtUs(p?.privacy_masks, tUs);
+          const activeAnnots = activeAnnotationsAtUs(p?.annotations, tUs);
+          const activeCallouts = activeAnnots.filter(
+            (a) => a.kind === "callout" && a.text.trim().length > 0,
+          );
+          const hasCalloutTex = activeCallouts.length > 0;
+          if (gpuRenderer) {
+            if (!hasCalloutTex) {
+              gpuRenderer.clearOverlay();
+            } else {
+              const sampleForOverlay =
+                tracks && tracks.durationMs > 0
+                  ? sampleBakedMotionAtUs(tracks, tUs)
+                  : null;
+              const oZoom = sampleForOverlay
+                ? Math.max(1.0, sampleForOverlay.camZoom)
+                : 1.0;
+              const oCx = sampleForOverlay
+                ? sampleForOverlay.camCx / Math.max(1, dims.width)
+                : 0.5;
+              const oCy = sampleForOverlay
+                ? sampleForOverlay.camCy / Math.max(1, dims.height)
+                : 0.5;
+              const oU = computeCompositorUniforms(
+                dims.width,
+                dims.height,
+                Math.max(1, canvas.width),
+                Math.max(1, canvas.height),
+                oZoom,
+                oCx,
+                oCy,
+                true,
+                0,
+                paddingPx,
+                "catmull_rom",
+                0,
+                {
+                  paddingSides,
+                  crop,
+                  deviceFrame,
+                },
+              );
+              const invSx = 1 / Math.max(1e-6, oU[8]);
+              const invSy = 1 / Math.max(1e-6, oU[13]);
+              const tx = oU[10];
+              const ty = oU[14];
+              const effCrop = computeCroppedSourceRect(
+                dims.width,
+                dims.height,
+                crop,
+              );
+              const fontScale =
+                0.5 *
+                (oU[6] / Math.max(1, effCrop.width) +
+                  oU[7] / Math.max(1, effCrop.height));
+              const placements: Array<CalloutOverlayPlacement> =
+                activeCallouts.map((a) => {
+                  const p0x = (a.x * dims.width - tx) * invSx;
+                  const p0y = (a.y * dims.height - ty) * invSy;
+                  const p1x = (a.x2 * dims.width - tx) * invSx;
+                  const p1y = (a.y2 * dims.height - ty) * invSy;
+                  return {
+                    x: Math.min(p0x, p1x),
+                    y: Math.min(p0y, p1y),
+                    width: Math.abs(p1x - p0x),
+                    height: Math.abs(p1y - p0y),
+                    fontSizePx: (a.font_size_px || 22) * fontScale,
+                    color: a.color || "#FFFFFF",
+                    text: a.text,
+                  };
+                });
+              const ovlKey = `${canvas.width}x${canvas.height}|${JSON.stringify(placements)}`;
+              const rgba = rasterizeCalloutOverlayCanvas(
+                canvas.width,
+                canvas.height,
+                [oU[4], oU[5], oU[6], oU[7]],
+                placements,
+              );
+              if (rgba) {
+                gpuRenderer.setOverlayRgba(
+                  ovlKey,
+                  canvas.width,
+                  canvas.height,
+                  rgba,
+                );
+              }
+            }
+          }
 
           if (!tracks || tracks.durationMs <= 0) {
             return {
@@ -716,6 +925,9 @@ export function EditorShell() {
               cornerRadiusPx,
               shadow,
               background,
+              privacyMasks: activeMasks,
+              annotations: activeAnnots,
+              hasCalloutOverlayTex: hasCalloutTex,
               isStatic: true,
               upscaleMode,
             };
@@ -828,6 +1040,9 @@ export function EditorShell() {
             background,
             cursor,
             ripple,
+            privacyMasks: activeMasks,
+            annotations: activeAnnots,
+            hasCalloutOverlayTex: hasCalloutTex,
             isStatic: staticHold,
             upscaleMode,
           };
@@ -1390,6 +1605,68 @@ export function EditorShell() {
     }
   };
 
+  const addPrivacyMaskAtPlayhead = () => {
+    const id = `msk-${Date.now()}`;
+    const mask = createDefaultPrivacyMask(id, currentTimeUs(), durationUs());
+    dispatchCommand(addPrivacyMaskCommand(mask));
+    setSelection({ kind: "privacy_mask", id });
+  };
+
+  const addAnnotationAtPlayhead = () => {
+    const id = `ann-${Date.now()}`;
+    const annot = createDefaultAnnotation(id, currentTimeUs(), durationUs());
+    dispatchCommand(addAnnotationCommand(annot));
+    setSelection({ kind: "annotation", id });
+  };
+
+  const duplicateZoomSegment = (id: string) => {
+    const p = project();
+    const seg = p?.zoom.segments.find((s) => s.id === id);
+    if (!seg) {
+      return;
+    }
+    const dur = Math.max(250_000, seg.end_us - seg.start_us);
+    const startUs = Math.min(
+      seg.end_us + 100_000,
+      Math.max(0, durationUs() - dur),
+    );
+    const nextId = `seg-manual-${Date.now()}`;
+    dispatchCommand(
+      addZoomSegmentCommand({
+        ...structuredClone(seg),
+        id: nextId,
+        origin: "manual",
+        edited: true,
+        start_us: startUs,
+        end_us: Math.min(durationUs(), startUs + dur),
+      }),
+    );
+    setSelection({ kind: "zoom_segment", id: nextId });
+  };
+
+  const duplicateAnnotation = (id: string) => {
+    const p = project();
+    const annot = (p?.annotations ?? []).find((a) => a.id === id);
+    if (!annot) {
+      return;
+    }
+    const dur = Math.max(250_000, annot.end_us - annot.start_us);
+    const startUs = Math.min(
+      annot.end_us + 100_000,
+      Math.max(0, durationUs() - dur),
+    );
+    const nextId = `ann-${Date.now()}`;
+    dispatchCommand(
+      addAnnotationCommand({
+        ...structuredClone(annot),
+        id: nextId,
+        start_us: startUs,
+        end_us: Math.min(durationUs(), startUs + dur),
+      }),
+    );
+    setSelection({ kind: "annotation", id: nextId });
+  };
+
   const stopSyntheticExport = () => {
     if (syntheticExportTimer !== null) {
       clearInterval(syntheticExportTimer);
@@ -1651,6 +1928,8 @@ export function EditorShell() {
       allowUp: p?.zoom.auto.allow_upscaling ?? false,
       frame: p?.frame ?? null,
       cursor: p?.cursor ?? null,
+      masks: p?.privacy_masks ?? [],
+      annots: p?.annotations ?? [],
     });
   });
 
@@ -2198,6 +2477,106 @@ export function EditorShell() {
                       );
                     }}
                   </Show>
+                  <Show
+                    when={
+                      !cropEditMode() &&
+                      project() &&
+                      (selection().kind === "privacy_mask" ||
+                        selection().kind === "annotation")
+                    }
+                  >
+                    <div
+                      ref={overlayHandleRef}
+                      class="preview-overlay-handles"
+                      aria-label="Interactive overlay editor"
+                    >
+                      <Show when={selection().kind === "privacy_mask"}>
+                        {(() => {
+                          const id = () =>
+                            (
+                              selection() as {
+                                kind: "privacy_mask";
+                                id: string;
+                              }
+                            ).id;
+                          const mask = () =>
+                            (project()?.privacy_masks ?? []).find(
+                              (m) => m.id === id(),
+                            );
+                          return (
+                            <Show when={mask()}>
+                              {(m) => (
+                                <div
+                                  class="preview-mask-handle"
+                                  style={{
+                                    left: `${m().x * 100}%`,
+                                    top: `${m().y * 100}%`,
+                                    width: `${m().width * 100}%`,
+                                    height: `${m().height * 100}%`,
+                                  }}
+                                  onPointerDown={(e) =>
+                                    beginPrivacyMaskDrag(m().id, "move", e)
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    class="preview-mask-handle__corner"
+                                    aria-label="Resize privacy mask"
+                                    onPointerDown={(e) =>
+                                      beginPrivacyMaskDrag(m().id, "resize", e)
+                                    }
+                                  />
+                                </div>
+                              )}
+                            </Show>
+                          );
+                        })()}
+                      </Show>
+                      <Show when={selection().kind === "annotation"}>
+                        {(() => {
+                          const id = () =>
+                            (selection() as { kind: "annotation"; id: string })
+                              .id;
+                          const annot = () =>
+                            (project()?.annotations ?? []).find(
+                              (a) => a.id === id(),
+                            );
+                          return (
+                            <Show when={annot()}>
+                              {(a) => (
+                                <>
+                                  <button
+                                    type="button"
+                                    class="preview-annot-point"
+                                    aria-label="Move annotation start point"
+                                    style={{
+                                      left: `${a().x * 100}%`,
+                                      top: `${a().y * 100}%`,
+                                    }}
+                                    onPointerDown={(e) =>
+                                      beginAnnotationPointDrag(a().id, "p0", e)
+                                    }
+                                  />
+                                  <button
+                                    type="button"
+                                    class="preview-annot-point"
+                                    aria-label="Move annotation end point"
+                                    style={{
+                                      left: `${a().x2 * 100}%`,
+                                      top: `${a().y2 * 100}%`,
+                                    }}
+                                    onPointerDown={(e) =>
+                                      beginAnnotationPointDrag(a().id, "p1", e)
+                                    }
+                                  />
+                                </>
+                              )}
+                            </Show>
+                          );
+                        })()}
+                      </Show>
+                    </div>
+                  </Show>
                 </div>
               </div>
             </Show>
@@ -2212,6 +2591,8 @@ export function EditorShell() {
             edits={project()?.edits ?? []}
             zoomSegments={project()?.zoom.segments ?? []}
             speedSegments={project()?.speed_segments ?? []}
+            privacyMasks={project()?.privacy_masks ?? []}
+            annotations={project()?.annotations ?? []}
             waveforms={waveforms()}
             clickTimestampsUs={workspace()?.click_timestamps_us ?? []}
             zoomMarkTimestampsUs={zoomMarkTimestampsUs()}
@@ -2224,13 +2605,41 @@ export function EditorShell() {
               dispatchCommand(updateEditsCommand(label, edits, mergeKey))
             }
             onAddZoomAtPlayhead={addManualZoomAtPlayhead}
+            onDuplicateZoomSegment={duplicateZoomSegment}
             onAddSpeedAtPlayhead={addSpeedSegmentAtPlayhead}
+            onUpdateSpeedSegment={(id, patch, label) =>
+              dispatchCommand(updateSpeedSegmentCommand(id, patch, label))
+            }
             onSplitAtPlayhead={splitAtPlayhead}
             onDeleteSpeedSegment={(id) => {
               dispatchCommand(removeSpeedSegmentCommand(id));
               if (
                 selection().kind === "speed_segment" &&
                 (selection() as { kind: "speed_segment"; id: string }).id === id
+              ) {
+                setSelection({ kind: "clip" });
+              }
+            }}
+            onAddPrivacyMaskAtPlayhead={addPrivacyMaskAtPlayhead}
+            onUpdatePrivacyMask={(id, patch, label) =>
+              dispatchCommand(updatePrivacyMaskCommand(id, patch, label))
+            }
+            onDeletePrivacyMask={(id) => {
+              dispatchCommand(removePrivacyMaskCommand(id));
+              if (
+                selection().kind === "privacy_mask" &&
+                (selection() as { kind: "privacy_mask"; id: string }).id === id
+              ) {
+                setSelection({ kind: "clip" });
+              }
+            }}
+            onAddAnnotationAtPlayhead={addAnnotationAtPlayhead}
+            onDuplicateAnnotation={duplicateAnnotation}
+            onDeleteAnnotation={(id) => {
+              dispatchCommand(removeAnnotationCommand(id));
+              if (
+                selection().kind === "annotation" &&
+                (selection() as { kind: "annotation"; id: string }).id === id
               ) {
                 setSelection({ kind: "clip" });
               }

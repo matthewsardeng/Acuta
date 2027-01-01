@@ -18,12 +18,12 @@ pub use manifest::{
     WindowManifest,
 };
 pub use project::{
-    AspectRatioPreset, AudioProjectSettings, AudioTracksSettings, AutoZoomSettings,
-    AutoZoomTriggers, ClickEffectStyle, CursorRenderer, CursorSettings, DeviceFrameKind,
-    EasingCurve, EditRange, ExportSettings, FrameBackground, FrameSettings, GradientStop,
-    IdleHideSettings, MicAudioSettings, PaddingSides, ProjectFile, RippleSettings, ShadowSettings,
-    SourceCrop, SpeedSegment, SpringSettings, SystemAudioSettings, ZoomEase, ZoomSegment,
-    ZoomSegmentOrigin, ZoomSettings, ZoomTarget,
+    AnnotationItem, AnnotationKind, AspectRatioPreset, AudioProjectSettings, AudioTracksSettings,
+    AutoZoomSettings, AutoZoomTriggers, ClickEffectStyle, CursorRenderer, CursorSettings,
+    DeviceFrameKind, EasingCurve, EditRange, ExportSettings, FrameBackground, FrameSettings,
+    GradientStop, IdleHideSettings, MicAudioSettings, PaddingSides, PrivacyMask, PrivacyMaskKind,
+    ProjectFile, RippleSettings, ShadowSettings, SourceCrop, SpeedSegment, SpringSettings,
+    SystemAudioSettings, ZoomEase, ZoomSegment, ZoomSegmentOrigin, ZoomSettings, ZoomTarget,
 };
 pub use timeline::{
     derive_pointer_gestures, parse_hwnd_token, ActiveClickMarker, CaptureSpacePoint,

@@ -187,7 +187,7 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     expect([...premul]).toEqual([128, 64, 0, 128, 0, 0, 0, 0]);
   });
 
-  it("packs 304-byte framing, crop, device-frame, gradient, shadow, ripple, and cursor uniforms cleanly", () => {
+  it("packs 704-byte framing, crop, device-frame, gradient, shadow, ripple, cursor, mask, and annotation uniforms cleanly", () => {
     const linearWhite = parseHexColorLinear("#ffffff");
     expect(linearWhite[0]).toBeCloseTo(1.0, 6);
 
@@ -239,7 +239,7 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     );
 
     expect(u.byteLength).toBe(COMPOSITOR_UNIFORMS_BYTE_SIZE);
-    expect(u.byteLength).toBe(304);
+    expect(u.byteLength).toBe(704);
     expect(u[20]).toBe(16);
     expect(u[21]).toBe(32);
     expect(u[22]).toBeCloseTo(0.45, 5);
@@ -254,9 +254,72 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     expect(u[73]).toBeGreaterThanOrEqual(30);
     expect(u[4]).toBeGreaterThanOrEqual(100);
     expect(u[5]).toBeGreaterThanOrEqual(20 + u[73]);
+    expect(u[76]).toBe(0);
+    expect(u[77]).toBe(0);
+    expect(u[78]).toBe(0);
     const sx0 = u[8] * (u[4] + 0.5) + u[10];
     const sy0 = u[13] * (u[5] + 0.5) + u[14];
     expect(Math.abs(sx0 - 960.5)).toBeLessThan(1.5);
     expect(Math.abs(sy0 - 216.5)).toBeLessThan(1.5);
+
+    const uOverlays = computeCompositorUniforms(
+      1920,
+      1080,
+      1920,
+      1080,
+      2.0,
+      0.5,
+      0.5,
+      true,
+      0,
+      0,
+      "catmull_rom",
+      0.35,
+      {
+        privacyMasks: [
+          {
+            id: "m1",
+            start_us: 0,
+            end_us: 1_000_000,
+            kind: "pixelate",
+            x: 0.25,
+            y: 0.25,
+            width: 0.25,
+            height: 0.25,
+            strength: 20,
+            corner_radius_px: 8,
+            color: "#111214",
+          },
+        ],
+        annotations: [
+          {
+            id: "a1",
+            start_us: 0,
+            end_us: 1_000_000,
+            kind: "arrow",
+            x: 0.5,
+            y: 0.5,
+            x2: 0.6,
+            y2: 0.6,
+            color: "#FFFFFF",
+            stroke_width_px: 4,
+            text: "",
+            font_size_px: 22,
+          },
+        ],
+        hasCalloutOverlayTex: true,
+      },
+    );
+    expect(uOverlays[76]).toBe(1);
+    expect(uOverlays[77]).toBe(1);
+    expect(uOverlays[78]).toBe(1);
+    expect(uOverlays[80]).toBe(480);
+    expect(uOverlays[81]).toBe(270);
+    expect(uOverlays[82]).toBe(960);
+    expect(uOverlays[83]).toBe(540);
+    expect(Math.abs(uOverlays[128] - 960)).toBeLessThan(1.5);
+    expect(Math.abs(uOverlays[129] - 540)).toBeLessThan(1.5);
+    expect(Math.abs(uOverlays[130] - 1344)).toBeLessThan(2.0);
+    expect(Math.abs(uOverlays[131] - 756)).toBeLessThan(2.0);
   });
 });

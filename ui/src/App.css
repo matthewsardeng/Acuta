@@ -2532,3 +2532,133 @@
   gap: var(--space-2);
   flex-wrap: wrap;
 }
+
+.timeline-overlay-lane {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 26px;
+  height: 16px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.timeline-overlay-chip {
+  position: absolute;
+  top: 0;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-glass-elevated);
+  color: var(--text-primary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transition: border-color var(--duration-fast) var(--ease-snappy),
+    background-color var(--duration-fast) var(--ease-snappy);
+}
+
+.timeline-overlay-chip--mask {
+  border-style: dashed;
+}
+
+.timeline-overlay-chip--selected {
+  background: var(--grey-100);
+  color: var(--grey-950);
+  border-color: var(--grey-50);
+  border-style: solid;
+}
+
+.timeline-context-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 196px;
+  padding: var(--space-1);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-glass-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.timeline-context-menu__item {
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-snappy);
+}
+
+.timeline-context-menu__item:hover,
+.timeline-context-menu__item:focus-visible {
+  background: var(--surface-control-hover);
+  outline: none;
+}
+
+.timeline-context-menu__item--destructive {
+  color: var(--accent-record-fg);
+}
+
+.timeline-context-menu__item--destructive:hover,
+.timeline-context-menu__item--destructive:focus-visible {
+  background: var(--accent-record-subtle);
+}
+
+.preview-overlay-handles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 7;
+}
+
+.preview-mask-handle {
+  position: absolute;
+  border: 1.5px dashed var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+  pointer-events: auto;
+  cursor: move;
+}
+
+.preview-mask-handle__corner {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border: 1.5px solid var(--grey-950);
+  border-radius: var(--radius-sm);
+  background: var(--text-primary);
+  cursor: nwse-resize;
+}
+
+.preview-annot-point {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  margin-top: -7px;
+  padding: 0;
+  border: 2px solid var(--grey-950);
+  border-radius: var(--radius-pill);
+  background: var(--text-primary);
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.preview-annot-point:active {
+  cursor: grabbing;
+}

@@ -1,4 +1,8 @@
+pub mod callout_text;
 pub mod cursor_atlas;
+
+pub const MAX_PRIVACY_MASKS: usize = 4;
+pub const MAX_ANNOTATIONS: usize = 4;
 
 pub const PRELUDE_WEB: &str = include_str!("../../../shaders/prelude_web.wgsl");
 pub const PRELUDE_NATIVE: &str = include_str!("../../../shaders/prelude_native.wgsl");
@@ -414,6 +418,83 @@ impl PaddingInsets {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum PrivacyMaskKind {
+    #[default]
+    None = 0,
+    Pixelate = 1,
+    Blur = 2,
+    Solid = 3,
+}
+
+impl PrivacyMaskKind {
+    pub fn as_f32(self) -> f32 {
+        self as u8 as f32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrivacyMaskOverlayParams {
+    pub kind: PrivacyMaskKind,
+    /// Normalized `[x, y, width, height]` in source coordinates (`0..=1`).
+    pub norm_rect: [f32; 4],
+    pub strength_px: f32,
+    pub corner_radius_px: f32,
+    pub color_linear: [f32; 3],
+}
+
+impl Default for PrivacyMaskOverlayParams {
+    fn default() -> Self {
+        Self {
+            kind: PrivacyMaskKind::None,
+            norm_rect: [0.0; 4],
+            strength_px: 18.0,
+            corner_radius_px: 8.0,
+            color_linear: [0.01, 0.01, 0.012],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum AnnotationKind {
+    #[default]
+    None = 0,
+    Arrow = 1,
+    Box = 2,
+    Callout = 3,
+}
+
+impl AnnotationKind {
+    pub fn as_f32(self) -> f32 {
+        self as u8 as f32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnnotationOverlayParams {
+    pub kind: AnnotationKind,
+    pub norm_p0: [f32; 2],
+    pub norm_p1: [f32; 2],
+    pub stroke_width_px: f32,
+    pub color_linear: [f32; 3],
+    pub opacity: f32,
+}
+
+impl Default for AnnotationOverlayParams {
+    fn default() -> Self {
+        Self {
+            kind: AnnotationKind::None,
+            norm_p0: [0.0; 2],
+            norm_p1: [0.0; 2],
+            stroke_width_px: 4.0,
+            color_linear: [1.0, 1.0, 1.0],
+            opacity: 1.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompositorParams {
     pub src_width: u32,
@@ -444,6 +525,16 @@ pub struct CompositorParams {
 
     pub ripple: RippleOverlayParams,
 
+    pub privacy_masks: [PrivacyMaskOverlayParams; MAX_PRIVACY_MASKS],
+
+    pub privacy_mask_count: u8,
+
+    pub annotations: [AnnotationOverlayParams; MAX_ANNOTATIONS],
+
+    pub annotation_count: u8,
+
+    pub has_callout_overlay_tex: bool,
+
     pub is_static: bool,
 
     pub max_mip: u32,
@@ -472,6 +563,11 @@ impl Default for CompositorParams {
             background: BackgroundParams::default(),
             cursor: CursorOverlayParams::default(),
             ripple: RippleOverlayParams::default(),
+            privacy_masks: [PrivacyMaskOverlayParams::default(); MAX_PRIVACY_MASKS],
+            privacy_mask_count: 0,
+            annotations: [AnnotationOverlayParams::default(); MAX_ANNOTATIONS],
+            annotation_count: 0,
+            has_callout_overlay_tex: false,
             is_static: true,
             max_mip: 0,
             upscale_mode: UpscaleMode::CatmullRom,
@@ -502,14 +598,21 @@ pub struct CompositorUniforms {
     pub ripple_color: [f32; 4],
     pub cursor_motion: [f32; 4],
     pub device_frame: [f32; 4],
+    pub overlay_counts: [f32; 4],
+    pub mask_rects: [[f32; 4]; MAX_PRIVACY_MASKS],
+    pub mask_styles: [[f32; 4]; MAX_PRIVACY_MASKS],
+    pub mask_colors: [[f32; 4]; MAX_PRIVACY_MASKS],
+    pub annot_geom: [[f32; 4]; MAX_ANNOTATIONS],
+    pub annot_style: [[f32; 4]; MAX_ANNOTATIONS],
+    pub annot_color: [[f32; 4]; MAX_ANNOTATIONS],
 }
 
 impl CompositorUniforms {
-    pub const BYTE_SIZE: usize = 304;
+    pub const BYTE_SIZE: usize = 704;
 
-    pub fn to_f32_array(&self) -> [f32; 76] {
-        let mut out = [0.0f32; 76];
-        let rows: [[f32; 4]; 19] = [
+    pub fn to_f32_array(&self) -> [f32; 176] {
+        let mut out = [0.0f32; 176];
+        let header: [[f32; 4]; 20] = [
             self.dims,
             self.content_rect,
             self.xform_row0,
@@ -529,9 +632,24 @@ impl CompositorUniforms {
             self.ripple_color,
             self.cursor_motion,
             self.device_frame,
+            self.overlay_counts,
         ];
-        for (i, row) in rows.iter().enumerate() {
+        for (i, row) in header.iter().enumerate() {
             out[i * 4..i * 4 + 4].copy_from_slice(row);
+        }
+        let mut cursor = 80usize;
+        for group in [
+            &self.mask_rects,
+            &self.mask_styles,
+            &self.mask_colors,
+            &self.annot_geom,
+            &self.annot_style,
+            &self.annot_color,
+        ] {
+            for row in group {
+                out[cursor..cursor + 4].copy_from_slice(row);
+                cursor += 4;
+            }
         }
         out
     }
@@ -749,6 +867,65 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
     let ripple_out_y = (params.ripple.src_y - ty) * inv_sy;
     let ripple_radius_out = params.ripple.radius_src_px.max(0.0) * 0.5 * (inv_sx + inv_sy);
 
+    let mask_count = usize::from(params.privacy_mask_count).min(MAX_PRIVACY_MASKS);
+    let mut mask_rects = [[0.0f32; 4]; MAX_PRIVACY_MASKS];
+    let mut mask_styles = [[0.0f32; 4]; MAX_PRIVACY_MASKS];
+    let mut mask_colors = [[0.0f32; 4]; MAX_PRIVACY_MASKS];
+    for (i, m) in params.privacy_masks.iter().take(mask_count).enumerate() {
+        let mx = m.norm_rect[0].clamp(0.0, 1.0);
+        let my = m.norm_rect[1].clamp(0.0, 1.0);
+        let mw = m.norm_rect[2].clamp(0.0, 1.0 - mx);
+        let mh = m.norm_rect[3].clamp(0.0, 1.0 - my);
+        let x0 = mx * src_w;
+        let y0 = my * src_h;
+        let x1 = (mx + mw) * src_w;
+        let y1 = (my + mh) * src_h;
+        mask_rects[i] = [x0, y0, x1, y1];
+        mask_styles[i] = [
+            m.kind.as_f32(),
+            m.strength_px.clamp(2.0, 64.0),
+            m.corner_radius_px.clamp(0.0, 64.0),
+            0.0,
+        ];
+        mask_colors[i] = [
+            m.color_linear[0].clamp(0.0, 1.0),
+            m.color_linear[1].clamp(0.0, 1.0),
+            m.color_linear[2].clamp(0.0, 1.0),
+            1.0,
+        ];
+    }
+
+    let annot_count = usize::from(params.annotation_count).min(MAX_ANNOTATIONS);
+    let mut annot_geom = [[0.0f32; 4]; MAX_ANNOTATIONS];
+    let mut annot_style = [[0.0f32; 4]; MAX_ANNOTATIONS];
+    let mut annot_color = [[0.0f32; 4]; MAX_ANNOTATIONS];
+    let stroke_scale = 0.5 * (content_w / eff_w + content_h / eff_h);
+    for (i, a) in params.annotations.iter().take(annot_count).enumerate() {
+        let sx0 = a.norm_p0[0].clamp(0.0, 1.0) * src_w;
+        let sy0 = a.norm_p0[1].clamp(0.0, 1.0) * src_h;
+        let sx1 = a.norm_p1[0].clamp(0.0, 1.0) * src_w;
+        let sy1 = a.norm_p1[1].clamp(0.0, 1.0) * src_h;
+        annot_geom[i] = [
+            (sx0 - tx) * inv_sx,
+            (sy0 - ty) * inv_sy,
+            (sx1 - tx) * inv_sx,
+            (sy1 - ty) * inv_sy,
+        ];
+        let stroke_out = (a.stroke_width_px.max(1.0) * stroke_scale).max(2.0);
+        let corner_out = match a.kind {
+            AnnotationKind::Callout => 10.0,
+            AnnotationKind::Box => 8.0,
+            AnnotationKind::Arrow | AnnotationKind::None => 0.0,
+        };
+        annot_style[i] = [a.kind.as_f32(), stroke_out, corner_out, 0.0];
+        annot_color[i] = [
+            a.color_linear[0].clamp(0.0, 1.0),
+            a.color_linear[1].clamp(0.0, 1.0),
+            a.color_linear[2].clamp(0.0, 1.0),
+            a.opacity.clamp(0.0, 1.0),
+        ];
+    }
+
     CompositorUniforms {
         dims: [src_w, src_h, out_w, out_h],
         content_rect: [content_x, content_y, content_w, content_h],
@@ -808,6 +985,22 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
             0.0,
         ],
         device_frame: [params.device_frame.as_f32(), chrome_bar_px, bezel_px, 0.0],
+        overlay_counts: [
+            mask_count as f32,
+            annot_count as f32,
+            if params.has_callout_overlay_tex {
+                1.0
+            } else {
+                0.0
+            },
+            0.0,
+        ],
+        mask_rects,
+        mask_styles,
+        mask_colors,
+        annot_geom,
+        annot_style,
+        annot_color,
     }
 }
 
@@ -870,12 +1063,54 @@ mod tests {
     }
 
     #[test]
-    fn uniforms_struct_is_exact_304_bytes_for_wgsl_alignment() {
+    fn uniforms_struct_is_exact_704_bytes_for_wgsl_alignment() {
         assert_eq!(
             std::mem::size_of::<CompositorUniforms>(),
             CompositorUniforms::BYTE_SIZE
         );
-        assert_eq!(CompositorUniforms::BYTE_SIZE, 304);
+        assert_eq!(CompositorUniforms::BYTE_SIZE, 704);
+    }
+
+    #[test]
+    fn privacy_masks_and_annotations_map_cleanly_under_zoom() {
+        let mut masks = [PrivacyMaskOverlayParams::default(); MAX_PRIVACY_MASKS];
+        masks[0] = PrivacyMaskOverlayParams {
+            kind: PrivacyMaskKind::Pixelate,
+            norm_rect: [0.25, 0.25, 0.25, 0.25],
+            strength_px: 20.0,
+            corner_radius_px: 8.0,
+            color_linear: [0.0, 0.0, 0.0],
+        };
+        let mut annots = [AnnotationOverlayParams::default(); MAX_ANNOTATIONS];
+        annots[0] = AnnotationOverlayParams {
+            kind: AnnotationKind::Arrow,
+            norm_p0: [0.5, 0.5],
+            norm_p1: [0.6, 0.6],
+            stroke_width_px: 4.0,
+            color_linear: [1.0, 1.0, 1.0],
+            opacity: 1.0,
+        };
+        let u = compute_compositor_uniforms(CompositorParams {
+            src_width: 1920,
+            src_height: 1080,
+            out_width: 1920,
+            out_height: 1080,
+            zoom_scale: 2.0,
+            center_norm_x: 0.5,
+            center_norm_y: 0.5,
+            privacy_masks: masks,
+            privacy_mask_count: 1,
+            annotations: annots,
+            annotation_count: 1,
+            has_callout_overlay_tex: true,
+            ..Default::default()
+        });
+        assert_eq!(u.overlay_counts, [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(u.mask_rects[0], [480.0, 270.0, 960.0, 540.0]);
+        assert!((u.annot_geom[0][0] - 960.0).abs() < 1.5);
+        assert!((u.annot_geom[0][1] - 540.0).abs() < 1.5);
+        assert!((u.annot_geom[0][2] - 1344.0).abs() < 2.0);
+        assert!((u.annot_geom[0][3] - 756.0).abs() < 2.0);
     }
 
     #[test]

@@ -33,10 +33,10 @@ Acuta 2.0 closes every feature gap with Recordly 2.0 while amplifying what makes
 - [x] **Per-range speed ramps:** Non-destructive speed ranges with synchronized telemetry and audio cubic time-remapping.
 - [x] **Multi-clip groundwork and modularization:** Split-clip primitives and modular inspector sections (`SpeedInspectorSection.tsx`, `SilenceTrimSection.tsx`, `speedModel.ts`).
 
-#### M4: GPU Annotations and Privacy Redaction
-- **Analytic privacy masks:** WGSL blur and pixelate redaction regions pinned in source coordinates so masks track zooms cleanly.
-- **Vector callouts:** Arrows and crisp callout text boxes rendered consistently in preview and export.
-- **Timeline context menus:** Right-click and `Shift+F10` keyboard-accessible context menus for timeline items.
+#### [x] M4: GPU Annotations and Privacy Redaction
+- [x] **Analytic privacy masks:** WGSL pixelate, blur, and solid redaction regions pinned in source coordinates so masks track zooms cleanly.
+- [x] **Vector callouts:** Arrows, highlight boxes, and callout text boxes rendered consistently in WebGPU preview and native `wgpu` export.
+- [x] **Timeline context menus:** Right-click and `Shift+F10` keyboard-accessible context menus for timeline items.
 
 ### Wave 2: Webcam PiP and Shortcut Caps
 

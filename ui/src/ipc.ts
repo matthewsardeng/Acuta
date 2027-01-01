@@ -390,6 +390,39 @@ export interface SilenceRange {
   end_us: number;
 }
 
+export type PrivacyMaskKind = "pixelate" | "blur" | "solid" | "unknown";
+
+export interface PrivacyMask {
+  id: string;
+  start_us: number;
+  end_us: number;
+  kind: PrivacyMaskKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  strength: number;
+  corner_radius_px: number;
+  color: string;
+}
+
+export type AnnotationKind = "arrow" | "box" | "callout" | "unknown";
+
+export interface AnnotationItem {
+  id: string;
+  start_us: number;
+  end_us: number;
+  kind: AnnotationKind;
+  x: number;
+  y: number;
+  x2: number;
+  y2: number;
+  color: string;
+  stroke_width_px: number;
+  text: string;
+  font_size_px: number;
+}
+
 export type CursorRenderer = "vector" | "bitmap";
 
 export interface SpringSettings {
@@ -583,6 +616,8 @@ export interface ProjectFile {
   recording_path: string;
   edits: Array<EditRange>;
   speed_segments?: Array<SpeedSegment>;
+  privacy_masks?: Array<PrivacyMask>;
+  annotations?: Array<AnnotationItem>;
   cursor: CursorSettings;
   zoom: ZoomSettings;
   frame: FrameSettings;

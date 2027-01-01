@@ -19,6 +19,92 @@ pub struct SpeedSegment {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyMaskKind {
+    #[default]
+    Pixelate,
+    Blur,
+    Solid,
+    #[serde(other)]
+    Unknown,
+}
+
+fn default_mask_strength() -> f64 {
+    18.0
+}
+
+fn default_mask_radius() -> f64 {
+    8.0
+}
+
+fn default_mask_color() -> String {
+    "#111214".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrivacyMask {
+    pub id: String,
+    pub start_us: u64,
+    pub end_us: u64,
+    #[serde(default)]
+    pub kind: PrivacyMaskKind,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default = "default_mask_strength")]
+    pub strength: f64,
+    #[serde(default = "default_mask_radius")]
+    pub corner_radius_px: f64,
+    #[serde(default = "default_mask_color")]
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationKind {
+    #[default]
+    Arrow,
+    Box,
+    Callout,
+    #[serde(other)]
+    Unknown,
+}
+
+fn default_annotation_color() -> String {
+    "#FFFFFF".to_string()
+}
+
+fn default_annotation_stroke() -> f64 {
+    4.0
+}
+
+fn default_annotation_font_px() -> f64 {
+    22.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnnotationItem {
+    pub id: String,
+    pub start_us: u64,
+    pub end_us: u64,
+    #[serde(default)]
+    pub kind: AnnotationKind,
+    pub x: f64,
+    pub y: f64,
+    pub x2: f64,
+    pub y2: f64,
+    #[serde(default = "default_annotation_color")]
+    pub color: String,
+    #[serde(default = "default_annotation_stroke")]
+    pub stroke_width_px: f64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "default_annotation_font_px")]
+    pub font_size_px: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CursorRenderer {
     #[default]
@@ -488,6 +574,10 @@ pub struct ProjectFile {
     #[serde(default)]
     pub speed_segments: Vec<SpeedSegment>,
     #[serde(default)]
+    pub privacy_masks: Vec<PrivacyMask>,
+    #[serde(default)]
+    pub annotations: Vec<AnnotationItem>,
+    #[serde(default)]
     pub cursor: CursorSettings,
     #[serde(default)]
     pub zoom: ZoomSettings,
@@ -506,6 +596,8 @@ impl ProjectFile {
             recording_path: recording_path.into(),
             edits: Vec::new(),
             speed_segments: Vec::new(),
+            privacy_masks: Vec::new(),
+            annotations: Vec::new(),
             cursor: CursorSettings::default(),
             zoom: ZoomSettings::default(),
             frame: FrameSettings::default(),
@@ -775,6 +867,45 @@ mod tests {
         });
         let json = serde_json::to_string(&v2).expect("serialize speed segments");
         let round: ProjectFile = serde_json::from_str(&json).expect("parse speed segments");
+        assert_eq!(round, v2);
+    }
+
+    #[test]
+    fn v1_1_project_loads_masks_and_annotations_defaults_and_round_trips() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "recording_path": "rec_v1_overlays"
+        }"#;
+        let parsed: ProjectFile = serde_json::from_str(legacy_json).expect("parse legacy project");
+        assert!(parsed.privacy_masks.is_empty());
+        assert!(parsed.annotations.is_empty());
+
+        let minimal_json = r#"{
+            "schema_version": 1,
+            "recording_path": "rec_v2_overlays",
+            "privacy_masks": [
+                { "id": "m1", "start_us": 0, "end_us": 1000000, "x": 0.1, "y": 0.2, "width": 0.3, "height": 0.1 }
+            ],
+            "annotations": [
+                { "id": "a1", "start_us": 500000, "end_us": 2000000, "x": 0.2, "y": 0.3, "x2": 0.5, "y2": 0.6, "text": "Look here" }
+            ]
+        }"#;
+        let mut v2: ProjectFile = serde_json::from_str(minimal_json).expect("parse minimal v2");
+        assert_eq!(v2.privacy_masks.len(), 1);
+        assert_eq!(v2.privacy_masks[0].kind, PrivacyMaskKind::Pixelate);
+        assert_eq!(v2.privacy_masks[0].strength, 18.0);
+        assert_eq!(v2.privacy_masks[0].corner_radius_px, 8.0);
+        assert_eq!(v2.privacy_masks[0].color, "#111214");
+        assert_eq!(v2.annotations.len(), 1);
+        assert_eq!(v2.annotations[0].kind, AnnotationKind::Arrow);
+        assert_eq!(v2.annotations[0].color, "#FFFFFF");
+        assert_eq!(v2.annotations[0].stroke_width_px, 4.0);
+        assert_eq!(v2.annotations[0].font_size_px, 22.0);
+
+        v2.privacy_masks[0].kind = PrivacyMaskKind::Blur;
+        v2.annotations[0].kind = AnnotationKind::Callout;
+        let json = serde_json::to_string(&v2).expect("serialize overlays");
+        let round: ProjectFile = serde_json::from_str(&json).expect("parse overlays");
         assert_eq!(round, v2);
     }
 }
