@@ -1,11 +1,13 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import {
+  removeSpeedSegmentCommand,
   removeZoomSegmentCommand,
   resolveInspectorPanel,
   updateAudioCommand,
   updateCursorCommand,
   updateEditsCommand,
   updateFrameCommand,
+  updateSpeedSegmentCommand,
   updateZoomSegmentCommand,
 } from "../editorModel";
 import type {
@@ -27,7 +29,9 @@ import type {
   FrameBackground,
   PaddingSides,
   ProjectFile,
+  SilenceRange,
   SourceCrop,
+  SpeedSegment,
   ZoomSegment,
 } from "../ipc";
 import {
@@ -49,6 +53,8 @@ import {
   formatLosslessZoom,
 } from "../zoom";
 import { MicIcon, SpeakerIcon, TrimIcon, ZoomInIcon } from "./icons/Icons";
+import { SilenceTrimSection } from "./inspector/SilenceTrimSection";
+import { SpeedInspectorSection } from "./inspector/SpeedInspectorSection";
 
 const CLICK_EFFECT_SWATCHES = [
   "#FFFFFF",
@@ -99,6 +105,12 @@ export interface ContextualInspectorProps {
   onToggleCropEditMode?: () => void;
   onUseDesktopWallpaper?: () => void;
   wallpaperNotice?: string | null;
+  onDetectSilences?: (options: {
+    thresholdDb: number;
+    minSilenceMs: number;
+    paddingMs: number;
+  }) => Promise<Array<SilenceRange>>;
+  onCutSilences?: (ranges: ReadonlyArray<SilenceRange>) => void;
 }
 
 export function ContextualInspector(props: ContextualInspectorProps) {
@@ -106,8 +118,21 @@ export function ContextualInspector(props: ContextualInspectorProps) {
   const [showPerSidePadding, setShowPerSidePadding] = createSignal(false);
 
   const activePanel = createMemo<InspectorPanelKind>(() =>
-    resolveInspectorPanel(props.selection, props.project?.zoom.segments ?? []),
+    resolveInspectorPanel(
+      props.selection,
+      props.project?.zoom.segments ?? [],
+      props.project?.speed_segments ?? [],
+    ),
   );
+
+  const selectedSpeedSegment = createMemo<SpeedSegment | null>(() => {
+    const sel = props.selection;
+    const p = props.project;
+    if (sel.kind !== "speed_segment" || !p) {
+      return null;
+    }
+    return (p.speed_segments ?? []).find((s) => s.id === sel.id) ?? null;
+  });
 
   const selectedZoomSegment = createMemo<ZoomSegment | null>(() => {
     const sel = props.selection;
@@ -2151,6 +2176,31 @@ export function ContextualInspector(props: ContextualInspectorProps) {
               </div>
             </Match>
 
+            <Match when={activePanel() === "speed_segment"}>
+              <Show when={selectedSpeedSegment()}>
+                {(seg) => (
+                  <SpeedInspectorSection
+                    segment={seg()}
+                    durationUs={props.durationUs}
+                    onUpdate={(patch, label, mergeKey) =>
+                      props.onDispatch(
+                        updateSpeedSegmentCommand(
+                          seg().id,
+                          patch,
+                          label,
+                          mergeKey,
+                        ),
+                      )
+                    }
+                    onDelete={() => {
+                      props.onDispatch(removeSpeedSegmentCommand(seg().id));
+                      props.onSelect({ kind: "clip" });
+                    }}
+                  />
+                )}
+              </Show>
+            </Match>
+
             <Match when={activePanel() === "audio"}>
               <div class="inspector-section" data-panel="audio">
                 <div class="inspector-header">
@@ -2263,6 +2313,14 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                     <span>Denoise mic (RNNoise)</span>
                   </label>
                 </div>
+                <Show when={props.onDetectSilences && props.onCutSilences}>
+                  <SilenceTrimSection
+                    onDetectSilences={(opts) =>
+                      props.onDetectSilences?.(opts) ?? Promise.resolve([])
+                    }
+                    onCutSilences={(ranges) => props.onCutSilences?.(ranges)}
+                  />
+                </Show>
               </div>
             </Match>
           </Switch>

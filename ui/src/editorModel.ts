@@ -6,6 +6,7 @@ import type {
   EditorProjectWorkspace,
   FrameSettings,
   ProjectFile,
+  SpeedSegment,
   ZoomSegment,
 } from "./ipc";
 
@@ -16,6 +17,7 @@ export const DEFAULT_AUTOSAVE_DELAY_MS = 600;
 export type EditorSelection =
   | { kind: "clip" }
   | { kind: "zoom_segment"; id: string }
+  | { kind: "speed_segment"; id: string }
   | { kind: "cursor" }
   | { kind: "frame" }
   | { kind: "audio" };
@@ -25,10 +27,16 @@ export type InspectorPanelKind = EditorSelection["kind"];
 export function resolveInspectorPanel(
   selection: EditorSelection,
   zoomSegments: ReadonlyArray<ZoomSegment>,
+  speedSegments?: ReadonlyArray<SpeedSegment>,
 ): InspectorPanelKind {
   if (selection.kind === "zoom_segment") {
     return zoomSegments.some((s) => s.id === selection.id)
       ? "zoom_segment"
+      : "clip";
+  }
+  if (selection.kind === "speed_segment") {
+    return (speedSegments ?? []).some((s) => s.id === selection.id)
+      ? "speed_segment"
       : "clip";
   }
   return selection.kind;
@@ -145,6 +153,46 @@ export function updateZoomSegmentCommand(
 export function removeZoomSegmentCommand(id: string): EditorCommand {
   return createPatchProjectCommand("Delete zoom segment", (draft) => {
     draft.zoom.segments = draft.zoom.segments.filter((s) => s.id !== id);
+  });
+}
+
+export function addSpeedSegmentCommand(segment: SpeedSegment): EditorCommand {
+  const copy = structuredClone(segment);
+  return createPatchProjectCommand("Add speed ramp", (draft) => {
+    const next = [...(draft.speed_segments ?? []), structuredClone(copy)];
+    next.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+    draft.speed_segments = next;
+  });
+}
+
+export function updateSpeedSegmentCommand(
+  id: string,
+  patch: Partial<SpeedSegment>,
+  label = "Update speed ramp",
+  mergeKey?: string,
+): EditorCommand {
+  const patchCopy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      const list = draft.speed_segments ?? [];
+      const idx = list.findIndex((s) => s.id === id);
+      if (idx === -1) {
+        return;
+      }
+      list[idx] = { ...list[idx], ...structuredClone(patchCopy) };
+      list.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+      draft.speed_segments = list;
+    },
+    mergeKey,
+  );
+}
+
+export function removeSpeedSegmentCommand(id: string): EditorCommand {
+  return createPatchProjectCommand("Delete speed ramp", (draft) => {
+    draft.speed_segments = (draft.speed_segments ?? []).filter(
+      (s) => s.id !== id,
+    );
   });
 }
 
@@ -533,6 +581,7 @@ export function createSyntheticEditorWorkspace(): EditorProjectWorkspace {
       schema_version: 1,
       recording_path: "synthetic://rec_2026-12-05_demo",
       edits: [{ src_in_us: 0, src_out_us: durationUs }],
+      speed_segments: [],
       cursor: {
         renderer: "vector",
         size: 1.0,

@@ -27,11 +27,11 @@ Acuta 2.0 closes every feature gap with Recordly 2.0 while amplifying what makes
 - [x] **Wallpapers:** Curated monochrome/studio wallpaper presets and OS desktop wallpaper import.
 - [x] **Analytic device frames:** Window, minimal browser chrome, and device frame overlays evaluated analytically in WGSL.
 
-#### M3: Timeline and Audio Intelligence
-- **Real peak waveforms:** Rust-computed audio peak envelopes rendered directly on timeline tracks for mic and system audio.
-- **Silence detection and auto-cut:** One-click pause/silence detection from separate mic/system tracks producing non-destructive `edits[]` cuts.
-- **Per-range speed ramps:** Non-destructive speed ranges with synchronized telemetry and audio `atempo` time-remapping.
-- **Multi-clip groundwork and modularization:** Split-clip primitives and decomposition of `EditorShell.tsx`, `ContextualInspector.tsx`, and `Timeline.tsx` into focused modules.
+#### [x] M3: Timeline and Audio Intelligence
+- [x] **Real peak waveforms:** Rust-computed audio peak envelopes rendered directly on timeline tracks for mic and system audio.
+- [x] **Silence detection and auto-cut:** One-click pause/silence detection from separate mic/system tracks producing non-destructive `edits[]` cuts.
+- [x] **Per-range speed ramps:** Non-destructive speed ranges with synchronized telemetry and audio cubic time-remapping.
+- [x] **Multi-clip groundwork and modularization:** Split-clip primitives and modular inspector sections (`SpeedInspectorSection.tsx`, `SilenceTrimSection.tsx`, `speedModel.ts`).
 
 #### M4: GPU Annotations and Privacy Redaction
 - **Analytic privacy masks:** WGSL blur and pixelate redaction regions pinned in source coordinates so masks track zooms cleanly.

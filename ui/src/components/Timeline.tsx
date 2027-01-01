@@ -9,7 +9,12 @@ import {
 } from "solid-js";
 import { totalKeptDurationUs } from "../editorModel";
 import type { EditorSelection } from "../editorModel";
-import type { EditRange, ZoomSegment } from "../ipc";
+import type {
+  AudioWaveformPeaks,
+  EditRange,
+  SpeedSegment,
+  ZoomSegment,
+} from "../ipc";
 import { formatTimecodeUs } from "../telemetryDebugModel";
 import {
   DEFAULT_SNAP_THRESHOLD_PX,
@@ -27,6 +32,7 @@ import {
   resizeZoomSegmentStart,
   resolveTimelineKeyAction,
   restoreDeletedRange,
+  isSourceTimeKept,
   shouldIgnoreTimelineGlobalKey,
   snapTimeUs,
   sourceToEditedTimeUs,
@@ -53,6 +59,8 @@ export interface TimelineProps {
   isPlaying: boolean;
   edits: ReadonlyArray<EditRange>;
   zoomSegments: ReadonlyArray<ZoomSegment>;
+  speedSegments?: ReadonlyArray<SpeedSegment>;
+  waveforms?: ReadonlyArray<AudioWaveformPeaks>;
   clickTimestampsUs: ReadonlyArray<number>;
   zoomMarkTimestampsUs?: ReadonlyArray<number>;
   losslessZoomLimit: number;
@@ -66,6 +74,9 @@ export interface TimelineProps {
     mergeKey?: string,
   ) => void;
   onAddZoomAtPlayhead: () => void;
+  onAddSpeedAtPlayhead?: () => void;
+  onSplitAtPlayhead?: () => void;
+  onDeleteSpeedSegment?: (id: string) => void;
   onUpdateZoomSegment: (
     id: string,
     patch: Partial<ZoomSegment>,
@@ -647,6 +658,35 @@ export function Timeline(props: TimelineProps) {
       );
     }
 
+    const wfList = props.waveforms ?? [];
+    if (wfList.length > 0) {
+      const midY = RULER_HEIGHT_PX + TRACK_HEIGHT_PX / 2;
+      const maxBarHalfH = (TRACK_HEIGHT_PX - 14) / 2;
+      const wf = wfList.find((w) => w.kind === "mic") ?? wfList[0];
+      const bucketCount = wf.peaks.length;
+      if (bucketCount > 0 && wf.duration_us > 0) {
+        const barStepPx = (wf.duration_us * scale) / bucketCount;
+        const barW = Math.max(1, Math.min(3, barStepPx * 0.72));
+        for (let i = 0; i < bucketCount; i += 1) {
+          const peak = wf.peaks[i];
+          if (peak <= 0.005) {
+            continue;
+          }
+          const tUs = wf.start_us + (i / bucketCount) * wf.duration_us;
+          const x = tUs * scale;
+          if (x < -barW || x > width + barW) {
+            continue;
+          }
+          const halfH = Math.max(1, peak * maxBarHalfH);
+          const keptBar = isSourceTimeKept(kept, tUs, dur);
+          ctx.fillStyle = keptBar
+            ? "rgba(244, 244, 246, 0.34)"
+            : "rgba(244, 244, 246, 0.1)";
+          ctx.fillRect(x, midY - halfH, barW, halfH * 2);
+        }
+      }
+    }
+
     for (const gap of deleted) {
       const x1 = gap.start_us * scale;
       const x2 = gap.end_us * scale;
@@ -950,6 +990,26 @@ export function Timeline(props: TimelineProps) {
             <ZoomInIcon size={20} />
             <span>Zoom</span>
           </button>
+          <Show when={props.onSplitAtPlayhead}>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              title="Split clip at playhead"
+              onClick={() => props.onSplitAtPlayhead?.()}
+            >
+              Split
+            </button>
+          </Show>
+          <Show when={props.onAddSpeedAtPlayhead}>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              title="Add speed ramp segment at playhead"
+              onClick={() => props.onAddSpeedAtPlayhead?.()}
+            >
+              + Speed
+            </button>
+          </Show>
         </div>
       </div>
 
@@ -1218,6 +1278,53 @@ export function Timeline(props: TimelineProps) {
               }}
             </For>
           </div>
+
+          <Show when={(props.speedSegments?.length ?? 0) > 0}>
+            <div class="timeline-speed-lane" aria-label="Speed ramps">
+              <For each={props.speedSegments ?? []}>
+                {(seg) => {
+                  const leftPx = () => usToPx(seg.start_us);
+                  const widthPx = () =>
+                    Math.max(30, usToPx(seg.end_us) - leftPx());
+                  const isSelected = () =>
+                    props.selection.kind === "speed_segment" &&
+                    props.selection.id === seg.id;
+                  return (
+                    <button
+                      type="button"
+                      class="timeline-speed-chip tabular-nums"
+                      classList={{
+                        "timeline-speed-chip--selected": isSelected(),
+                      }}
+                      style={{
+                        left: `${leftPx()}px`,
+                        width: `${widthPx()}px`,
+                      }}
+                      aria-pressed={isSelected()}
+                      title={`Speed ramp ${seg.rate.toFixed(2)}x (${formatTimecodeUs(seg.start_us)} to ${formatTimecodeUs(seg.end_us)})`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onSelect({ kind: "speed_segment", id: seg.id });
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          (e.key === "Delete" || e.key === "Backspace") &&
+                          props.onDeleteSpeedSegment
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          props.onDeleteSpeedSegment(seg.id);
+                        }
+                      }}
+                    >
+                      {seg.rate.toFixed(seg.rate % 1 === 0 ? 0 : 2)}x
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
 
           <button
             type="button"

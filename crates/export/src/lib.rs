@@ -14,10 +14,11 @@ pub mod renderer;
 pub mod schedule;
 
 pub use audio::{
-    decode_audio_file_48k, denoise_mic_rnnoise_48k, mix_audio_tracks, prepare_export_audio,
-    resample_pcm_drift_compensated, resolve_export_drift_ppm, us_to_samples_48k,
-    AudioMixTrackInput, DecodedAudioTrack, MixedAudio, CUT_FADE_SAMPLES, EXPORT_AUDIO_CHANNELS,
-    EXPORT_AUDIO_SAMPLE_RATE,
+    compute_waveform_peaks, decode_audio_file_48k, denoise_mic_rnnoise_48k, detect_silence_ranges,
+    mix_audio_tracks, mix_audio_tracks_with_speed, prepare_export_audio,
+    prepare_export_audio_with_speed, resample_pcm_drift_compensated, resolve_export_drift_ppm,
+    us_to_samples_48k, AudioMixTrackInput, AudioWaveformPeaks, DecodedAudioTrack, MixedAudio,
+    SilenceRange, CUT_FADE_SAMPLES, EXPORT_AUDIO_CHANNELS, EXPORT_AUDIO_SAMPLE_RATE,
 };
 
 pub use decoder::{DecodedSourceFrame, FfmpegVideoDecoder, SourceChroma};
@@ -40,4 +41,7 @@ pub use presets::{
 };
 pub use render::UpscaleMode;
 pub use renderer::{NativeExportRenderer, RenderedFrame, RING_DEPTH};
-pub use schedule::{normalize_edits, CfrExportSchedule, HasPtsUs, SourceFrameSelector};
+pub use schedule::{
+    build_timed_spans, normalize_edits, CfrExportSchedule, HasPtsUs, SourceFrameSelector,
+    TimedEditSpan,
+};

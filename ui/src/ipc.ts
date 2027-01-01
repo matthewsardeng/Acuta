@@ -370,6 +370,26 @@ export interface EditRange {
   src_out_us: number;
 }
 
+export interface SpeedSegment {
+  id: string;
+  start_us: number;
+  end_us: number;
+  rate: number;
+}
+
+export interface AudioWaveformPeaks {
+  kind: "system" | "mic";
+  start_us: number;
+  duration_us: number;
+  bucket_count: number;
+  peaks: Array<number>;
+}
+
+export interface SilenceRange {
+  start_us: number;
+  end_us: number;
+}
+
 export type CursorRenderer = "vector" | "bitmap";
 
 export interface SpringSettings {
@@ -562,6 +582,7 @@ export interface ProjectFile {
   schema_version: number;
   recording_path: string;
   edits: Array<EditRange>;
+  speed_segments?: Array<SpeedSegment>;
   cursor: CursorSettings;
   zoom: ZoomSettings;
   frame: FrameSettings;

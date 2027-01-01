@@ -1,4 +1,4 @@
-use crate::audio::{prepare_export_audio, MixedAudio, EXPORT_AUDIO_SAMPLE_RATE};
+use crate::audio::{prepare_export_audio_with_speed, MixedAudio, EXPORT_AUDIO_SAMPLE_RATE};
 #[cfg(target_os = "windows")]
 use crate::d3d_interop::{
     D3d11ToD3d12Nv12InputBridge, D3d12OutputProducer, D3d12ToD3d11OutputBridge,
@@ -381,12 +381,22 @@ where
 
     let schedule = match gif_fps {
         Some(gfps) => OutputSchedule::Gif(
-            GifFrameSchedule::from_edits(&req.project.edits, fallback_duration_us, gfps)
-                .map_err(ExportError::Schedule)?,
+            GifFrameSchedule::from_edits_and_speed(
+                &req.project.edits,
+                &req.project.speed_segments,
+                fallback_duration_us,
+                gfps,
+            )
+            .map_err(ExportError::Schedule)?,
         ),
         None => OutputSchedule::Video(
-            CfrExportSchedule::from_edits(&req.project.edits, fallback_duration_us, fps)
-                .map_err(ExportError::Schedule)?,
+            CfrExportSchedule::from_edits_and_speed(
+                &req.project.edits,
+                &req.project.speed_segments,
+                fallback_duration_us,
+                fps,
+            )
+            .map_err(ExportError::Schedule)?,
         ),
     };
     let max_src_us = schedule
@@ -403,11 +413,11 @@ where
             let total_audio_frames = ((u128::from(cfr_sched.total_frames)
                 * u128::from(EXPORT_AUDIO_SAMPLE_RATE))
                 / u128::from(fps)) as usize;
-            prepare_export_audio(
+            prepare_export_audio_with_speed(
                 &req.recording_dir,
                 &manifest,
                 &req.project.audio,
-                &cfr_sched.spans,
+                &cfr_sched.timed_spans,
                 total_audio_frames,
             )?
         }

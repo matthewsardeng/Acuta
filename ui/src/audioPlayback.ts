@@ -44,6 +44,7 @@ export class AudioPlaybackEngine {
   private playing = false;
   private anchorCtxTimeSec = 0;
   private anchorMediaTimeUs = 0;
+  private playbackRate = 1.0;
   private lastMix: AudioProjectSettings | null = null;
 
   async loadTracks(
@@ -99,6 +100,24 @@ export class AudioPlaybackEngine {
     }
   }
 
+  setPlaybackRate(rate: number): void {
+    const safeRate = Number.isFinite(rate)
+      ? Math.max(0.25, Math.min(4.0, rate))
+      : 1.0;
+    if (Math.abs(safeRate - this.playbackRate) < 1e-4) {
+      return;
+    }
+    this.playbackRate = safeRate;
+    for (const t of this.tracks) {
+      if (t.activeSource && this.ctx) {
+        t.activeSource.playbackRate.setValueAtTime(
+          safeRate,
+          this.ctx.currentTime,
+        );
+      }
+    }
+  }
+
   async playFrom(timeUs: number): Promise<void> {
     this.stopSources();
     this.anchorMediaTimeUs = Math.max(0, timeUs);
@@ -129,6 +148,7 @@ export class AudioPlaybackEngine {
       }
       const src = this.ctx.createBufferSource();
       src.buffer = t.buffer;
+      src.playbackRate.value = this.playbackRate;
       src.connect(t.gain);
       src.start(startNow + sched.delaySec, sched.offsetSec);
       t.activeSource = src;

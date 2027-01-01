@@ -1,4 +1,4 @@
-use telemetry_format::EditRange;
+use telemetry_format::{EditRange, SpeedSegment};
 
 pub fn normalize_edits(edits: &[EditRange], fallback_duration_us: u64) -> Vec<EditRange> {
     let mut out: Vec<EditRange> = edits
@@ -16,10 +16,91 @@ pub fn normalize_edits(edits: &[EditRange], fallback_duration_us: u64) -> Vec<Ed
     out
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimedEditSpan {
+    pub src_in_us: u64,
+    pub src_out_us: u64,
+    pub rate: f64,
+    pub out_duration_us: u64,
+}
+
+impl TimedEditSpan {
+    pub fn unity(range: EditRange) -> Self {
+        Self {
+            src_in_us: range.src_in_us,
+            src_out_us: range.src_out_us,
+            rate: 1.0,
+            out_duration_us: range.src_out_us.saturating_sub(range.src_in_us),
+        }
+    }
+}
+
+pub fn build_timed_spans(
+    edits: &[EditRange],
+    speed_segments: &[SpeedSegment],
+    fallback_duration_us: u64,
+) -> Vec<TimedEditSpan> {
+    let normalized = normalize_edits(edits, fallback_duration_us);
+    let mut valid_speeds: Vec<(u64, u64, f64)> = speed_segments
+        .iter()
+        .filter(|s| s.end_us > s.start_us && s.rate.is_finite() && s.rate > 0.0)
+        .map(|s| (s.start_us, s.end_us, s.rate.clamp(0.25, 4.0)))
+        .collect();
+    valid_speeds.sort_by_key(|s| (s.0, s.1));
+
+    let mut out = Vec::with_capacity(normalized.len());
+    for edit in normalized {
+        if valid_speeds.is_empty() {
+            out.push(TimedEditSpan::unity(edit));
+            continue;
+        }
+        let mut points = vec![edit.src_in_us, edit.src_out_us];
+        for &(s_in, s_out, _) in &valid_speeds {
+            if s_in > edit.src_in_us && s_in < edit.src_out_us {
+                points.push(s_in);
+            }
+            if s_out > edit.src_in_us && s_out < edit.src_out_us {
+                points.push(s_out);
+            }
+        }
+        points.sort_unstable();
+        points.dedup();
+
+        for win in points.windows(2) {
+            let sub_in = win[0];
+            let sub_out = win[1];
+            let sub_len = sub_out.saturating_sub(sub_in);
+            if sub_len == 0 {
+                continue;
+            }
+            let mid = sub_in + sub_len / 2;
+            let mut rate = 1.0f64;
+            for &(s_in, s_out, s_rate) in &valid_speeds {
+                if mid >= s_in && mid < s_out {
+                    rate = s_rate;
+                }
+            }
+            let out_duration_us = if (rate - 1.0).abs() < 1e-6 {
+                sub_len
+            } else {
+                ((sub_len as f64) / rate).round().max(1.0) as u64
+            };
+            out.push(TimedEditSpan {
+                src_in_us: sub_in,
+                src_out_us: sub_out,
+                rate,
+                out_duration_us,
+            });
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct CfrExportSchedule {
     pub fps: u32,
     pub spans: Vec<EditRange>,
+    pub timed_spans: Vec<TimedEditSpan>,
     pub total_duration_us: u64,
     pub total_frames: u64,
 }
@@ -30,6 +111,15 @@ impl CfrExportSchedule {
         fallback_duration_us: u64,
         fps: u32,
     ) -> Result<Self, String> {
+        Self::from_edits_and_speed(edits, &[], fallback_duration_us, fps)
+    }
+
+    pub fn from_edits_and_speed(
+        edits: &[EditRange],
+        speed_segments: &[SpeedSegment],
+        fallback_duration_us: u64,
+        fps: u32,
+    ) -> Result<Self, String> {
         if fps == 0 {
             return Err("export FPS must be greater than zero".to_string());
         }
@@ -37,10 +127,8 @@ impl CfrExportSchedule {
         if spans.is_empty() {
             return Err("export has zero kept duration after applying edits[]".to_string());
         }
-        let total_duration_us: u64 = spans
-            .iter()
-            .map(|s| s.src_out_us.saturating_sub(s.src_in_us))
-            .sum();
+        let timed_spans = build_timed_spans(&spans, speed_segments, fallback_duration_us);
+        let total_duration_us: u64 = timed_spans.iter().map(|s| s.out_duration_us).sum();
         if total_duration_us == 0 {
             return Err("export total duration is zero".to_string());
         }
@@ -50,6 +138,7 @@ impl CfrExportSchedule {
         Ok(Self {
             fps,
             spans,
+            timed_spans,
             total_duration_us,
             total_frames,
         })
@@ -62,16 +151,22 @@ impl CfrExportSchedule {
 
     pub fn source_time_us_for_frame(&self, frame_idx: u64) -> u64 {
         let mut remaining = self.output_time_us_for_frame(frame_idx);
-        for (i, span) in self.spans.iter().enumerate() {
-            let span_len = span.src_out_us.saturating_sub(span.src_in_us);
-            let is_last = i + 1 == self.spans.len();
-            if remaining < span_len || is_last {
-                let offset = remaining.min(span_len.saturating_sub(1));
+        for (i, span) in self.timed_spans.iter().enumerate() {
+            let out_len = span.out_duration_us;
+            let is_last = i + 1 == self.timed_spans.len();
+            if remaining < out_len || is_last {
+                let src_len = span.src_out_us.saturating_sub(span.src_in_us);
+                let src_offset = if (span.rate - 1.0).abs() < 1e-6 {
+                    remaining
+                } else {
+                    ((remaining as f64) * span.rate).round() as u64
+                };
+                let offset = src_offset.min(src_len.saturating_sub(1));
                 return span.src_in_us.saturating_add(offset);
             }
-            remaining = remaining.saturating_sub(span_len);
+            remaining = remaining.saturating_sub(out_len);
         }
-        self.spans
+        self.timed_spans
             .last()
             .map_or(0, |s| s.src_out_us.saturating_sub(1))
     }
@@ -249,5 +344,48 @@ mod tests {
         assert_eq!((f.id, ch), (2, true));
         let (f, ch) = sel.select_for(900_000, &mut pull).unwrap().unwrap();
         assert_eq!((f.id, ch), (2, false));
+    }
+
+    #[test]
+    fn cfr_schedule_applies_speed_ramps_and_mixed_cuts_monotonically() {
+        let edits = vec![
+            EditRange {
+                src_in_us: 0,
+                src_out_us: 2_000_000,
+            },
+            EditRange {
+                src_in_us: 3_000_000,
+                src_out_us: 5_000_000,
+            },
+        ];
+        let speeds = vec![
+            SpeedSegment {
+                id: "fast".to_string(),
+                start_us: 500_000,
+                end_us: 1_500_000,
+                rate: 2.0,
+            },
+            SpeedSegment {
+                id: "slow".to_string(),
+                start_us: 3_500_000,
+                end_us: 4_500_000,
+                rate: 0.5,
+            },
+        ];
+
+        let sched = CfrExportSchedule::from_edits_and_speed(&edits, &speeds, 5_000_000, 60)
+            .expect("speed schedule");
+        assert_eq!(sched.total_duration_us, 4_500_000);
+        assert_eq!(sched.total_frames, 270);
+        assert_eq!(sched.source_time_us_for_frame(0), 0);
+        assert_eq!(sched.source_time_us_for_frame(30), 500_000);
+        assert_eq!(sched.source_time_us_for_frame(60), 1_500_000);
+
+        for f in 1..sched.total_frames {
+            assert!(
+                sched.source_time_us_for_frame(f) > sched.source_time_us_for_frame(f - 1),
+                "non-monotonic source time at frame {f}"
+            );
+        }
     }
 }

@@ -18,9 +18,11 @@ import type { DecodedCursorBitmap } from "../cursorAtlas";
 import {
   CommandStack,
   DebouncedAutosaver,
+  addSpeedSegmentCommand,
   addZoomSegmentCommand,
   createSyntheticEditorWorkspace,
   regenerateAutoZoomCommand,
+  removeSpeedSegmentCommand,
   removeZoomSegmentCommand,
   updateEditsCommand,
   updateExportCommand,
@@ -43,6 +45,7 @@ import {
 import type { ExportPresetId } from "../exportModel";
 import { invokeCommand, isTauriRuntime, listenEvent } from "../ipc";
 import type {
+  AudioWaveformPeaks,
   AutoZoomSettings,
   DesktopWallpaperInfo,
   EditorProjectWorkspace,
@@ -52,6 +55,7 @@ import type {
   ProxyStatusEvent,
   RecordingFolderSummary,
   SettingsResponse,
+  SilenceRange,
   SourceCrop,
   TelemetryDebugSession,
   TelemetryTimelineData,
@@ -75,6 +79,12 @@ import {
   checkWebCodecsSupport,
   decodeBase64ToBytes,
 } from "../previewPlayback";
+import {
+  cutSilencesFromEdits,
+  effectiveSpeedRateAtUs,
+  splitEditAtPlayhead,
+  synthesizeFallbackWaveform,
+} from "../speedModel";
 import { formatTimecodeUs } from "../telemetryDebugModel";
 import { getClipTrimBounds, resolvePlaybackSourceTime } from "../timelineModel";
 import {
@@ -166,6 +176,7 @@ export function EditorShell() {
     Record<string, string>
   >({});
   const [cursorAtlasReady, setCursorAtlasReady] = createSignal(false);
+  const [waveforms, setWaveforms] = createSignal<Array<AudioWaveformPeaks>>([]);
   const [bgImageReadyTick, setBgImageReadyTick] = createSignal(0);
   const [gpuRendererTick, setGpuRendererTick] = createSignal(0);
   const [bakedTracks, setBakedTracks] = createSignal<BakedMotionTracks | null>(
@@ -873,6 +884,7 @@ export function EditorShell() {
       setWorkspace(ws);
       setProject(ws.project);
       setTelemetryTimeline(null);
+      setWaveforms([]);
       setCursorBitmapUrls({});
       decodedCursorBitmaps.clear();
       setSelection({ kind: "clip" });
@@ -891,6 +903,19 @@ export function EditorShell() {
             ) {
               setTelemetryTimeline(session.timeline ?? null);
               setCursorBitmapUrls(session.cursor_bitmap_urls ?? {});
+            }
+          })
+          .catch(() => {});
+        void invokeCommand<Array<AudioWaveformPeaks>>("load_audio_waveforms", {
+          recordingFolder: ws.recording_folder,
+          bucketCount: 600,
+        })
+          .then((peaks) => {
+            if (
+              gen === loadGeneration &&
+              workspace()?.recording_folder === ws.recording_folder
+            ) {
+              setWaveforms(peaks);
             }
           })
           .catch(() => {});
@@ -914,6 +939,7 @@ export function EditorShell() {
       history.markSaved();
       setWorkspace(demo);
       setProject(demo.project);
+      setWaveforms([synthesizeFallbackWaveform(demo.duration_us, 120)]);
       setRecordings([
         {
           folder: demo.recording_folder,
@@ -1190,9 +1216,13 @@ export function EditorShell() {
     syntheticLastPerfMs = performance.now();
 
     const tick = (nowMs: number) => {
+      const rate = effectiveSpeedRateAtUs(
+        project()?.speed_segments ?? [],
+        currentTimeUs(),
+      );
       const dtUs = Math.max(
         0,
-        Math.round((nowMs - syntheticLastPerfMs) * 1000),
+        Math.round((nowMs - syntheticLastPerfMs) * 1000 * rate),
       );
       syntheticLastPerfMs = nowMs;
       const curEdits = project()?.edits ?? [];
@@ -1294,6 +1324,70 @@ export function EditorShell() {
       }),
     );
     setSelection({ kind: "zoom_segment", id });
+  };
+
+  const addSpeedSegmentAtPlayhead = () => {
+    const total = durationUs();
+    const startUs = Math.min(currentTimeUs(), Math.max(0, total - 1_000_000));
+    const endUs = Math.min(total, startUs + 2_000_000);
+    const id = `spd-${Date.now()}`;
+    dispatchCommand(
+      addSpeedSegmentCommand({
+        id,
+        start_us: startUs,
+        end_us: Math.max(startUs + 250_000, endUs),
+        rate: 2.0,
+      }),
+    );
+    setSelection({ kind: "speed_segment", id });
+  };
+
+  const splitAtPlayhead = () => {
+    const p = project();
+    if (!p) {
+      return;
+    }
+    const next = splitEditAtPlayhead(p.edits, currentTimeUs(), durationUs());
+    if (next) {
+      dispatchCommand(updateEditsCommand("Split clip", next));
+    }
+  };
+
+  const detectAudioSilences = async (options: {
+    thresholdDb: number;
+    minSilenceMs: number;
+    paddingMs: number;
+  }): Promise<Array<SilenceRange>> => {
+    const ws = workspace();
+    if (!ws) {
+      return [];
+    }
+    if (!tauri) {
+      const dur = durationUs();
+      return [
+        {
+          start_us: Math.round(dur * 0.42),
+          end_us: Math.round(dur * 0.52),
+        },
+      ];
+    }
+    return invokeCommand<Array<SilenceRange>>("detect_audio_silences", {
+      recordingFolder: ws.recording_folder,
+      thresholdDb: options.thresholdDb,
+      minSilenceMs: options.minSilenceMs,
+      paddingMs: options.paddingMs,
+    });
+  };
+
+  const applySilenceCuts = (ranges: ReadonlyArray<SilenceRange>) => {
+    const p = project();
+    if (!p) {
+      return;
+    }
+    const next = cutSilencesFromEdits(p.edits, ranges, durationUs());
+    if (next) {
+      dispatchCommand(updateEditsCommand("Remove silences", next));
+    }
   };
 
   const stopSyntheticExport = () => {
@@ -1490,6 +1584,17 @@ export function EditorShell() {
     if (mix) {
       audioEngine.applyMix(mix);
     }
+  });
+
+  createEffect(() => {
+    const rate = effectiveSpeedRateAtUs(
+      project()?.speed_segments ?? [],
+      currentTimeUs(),
+    );
+    if (videoRef && Math.abs(videoRef.playbackRate - rate) > 0.01) {
+      videoRef.playbackRate = rate;
+    }
+    audioEngine.setPlaybackRate(rate);
   });
 
   createEffect(() => {
@@ -2106,6 +2211,8 @@ export function EditorShell() {
             isPlaying={isPlaying()}
             edits={project()?.edits ?? []}
             zoomSegments={project()?.zoom.segments ?? []}
+            speedSegments={project()?.speed_segments ?? []}
+            waveforms={waveforms()}
             clickTimestampsUs={workspace()?.click_timestamps_us ?? []}
             zoomMarkTimestampsUs={zoomMarkTimestampsUs()}
             losslessZoomLimit={losslessZoomLimit()}
@@ -2117,6 +2224,17 @@ export function EditorShell() {
               dispatchCommand(updateEditsCommand(label, edits, mergeKey))
             }
             onAddZoomAtPlayhead={addManualZoomAtPlayhead}
+            onAddSpeedAtPlayhead={addSpeedSegmentAtPlayhead}
+            onSplitAtPlayhead={splitAtPlayhead}
+            onDeleteSpeedSegment={(id) => {
+              dispatchCommand(removeSpeedSegmentCommand(id));
+              if (
+                selection().kind === "speed_segment" &&
+                (selection() as { kind: "speed_segment"; id: string }).id === id
+              ) {
+                setSelection({ kind: "clip" });
+              }
+            }}
             onUpdateZoomSegment={(id, patch, label, mergeKey) =>
               dispatchCommand(
                 updateZoomSegmentCommand(id, patch, label, mergeKey),
@@ -2149,6 +2267,8 @@ export function EditorShell() {
           onToggleCropEditMode={() => setCropEditMode((v) => !v)}
           onUseDesktopWallpaper={() => void useDesktopWallpaper()}
           wallpaperNotice={wallpaperNotice()}
+          onDetectSilences={detectAudioSilences}
+          onCutSilences={applySilenceCuts}
         />
       </div>
 

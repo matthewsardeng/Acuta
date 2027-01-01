@@ -10,6 +10,14 @@ pub struct EditRange {
     pub src_out_us: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpeedSegment {
+    pub id: String,
+    pub start_us: u64,
+    pub end_us: u64,
+    pub rate: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CursorRenderer {
@@ -478,6 +486,8 @@ pub struct ProjectFile {
     #[serde(default)]
     pub edits: Vec<EditRange>,
     #[serde(default)]
+    pub speed_segments: Vec<SpeedSegment>,
+    #[serde(default)]
     pub cursor: CursorSettings,
     #[serde(default)]
     pub zoom: ZoomSettings,
@@ -495,6 +505,7 @@ impl ProjectFile {
             schema_version: SCHEMA_VERSION,
             recording_path: recording_path.into(),
             edits: Vec::new(),
+            speed_segments: Vec::new(),
             cursor: CursorSettings::default(),
             zoom: ZoomSettings::default(),
             frame: FrameSettings::default(),
@@ -737,6 +748,33 @@ mod tests {
         assert!(!v2.frame.crop.is_identity());
         let json = serde_json::to_string(&v2).expect("serialize v2 frame");
         let round: ProjectFile = serde_json::from_str(&json).expect("parse v2 frame");
+        assert_eq!(round, v2);
+    }
+
+    #[test]
+    fn v1_1_project_loads_speed_segments_default_and_round_trips() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "recording_path": "rec_v1_speed"
+        }"#;
+        let parsed: ProjectFile = serde_json::from_str(legacy_json).expect("parse legacy project");
+        assert!(parsed.speed_segments.is_empty());
+
+        let mut v2 = parsed;
+        v2.speed_segments.push(SpeedSegment {
+            id: "spd-1".to_string(),
+            start_us: 1_000_000,
+            end_us: 3_000_000,
+            rate: 2.0,
+        });
+        v2.speed_segments.push(SpeedSegment {
+            id: "spd-2".to_string(),
+            start_us: 4_000_000,
+            end_us: 5_000_000,
+            rate: 0.5,
+        });
+        let json = serde_json::to_string(&v2).expect("serialize speed segments");
+        let round: ProjectFile = serde_json::from_str(&json).expect("parse speed segments");
         assert_eq!(round, v2);
     }
 }

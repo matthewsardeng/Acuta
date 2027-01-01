@@ -1,6 +1,6 @@
 use crate::presets::GifFps;
 use crate::renderer::RenderedFrame;
-use crate::schedule::normalize_edits;
+use crate::schedule::{build_timed_spans, normalize_edits, TimedEditSpan};
 use gifski::{progress::NoProgress, Repeat, Settings};
 use imgref::ImgVec;
 use rgb::RGBA8;
@@ -10,12 +10,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
-use telemetry_format::EditRange;
+use telemetry_format::{EditRange, SpeedSegment};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GifFrameSchedule {
     pub fps: GifFps,
     pub spans: Vec<EditRange>,
+    pub timed_spans: Vec<TimedEditSpan>,
     pub total_duration_us: u64,
     pub total_frames: u64,
 }
@@ -26,14 +27,21 @@ impl GifFrameSchedule {
         fallback_duration_us: u64,
         fps: GifFps,
     ) -> Result<Self, String> {
+        Self::from_edits_and_speed(edits, &[], fallback_duration_us, fps)
+    }
+
+    pub fn from_edits_and_speed(
+        edits: &[EditRange],
+        speed_segments: &[SpeedSegment],
+        fallback_duration_us: u64,
+        fps: GifFps,
+    ) -> Result<Self, String> {
         let spans = normalize_edits(edits, fallback_duration_us);
         if spans.is_empty() {
             return Err("GIF export has zero kept duration after applying edits[]".to_string());
         }
-        let total_duration_us: u64 = spans
-            .iter()
-            .map(|s| s.src_out_us.saturating_sub(s.src_in_us))
-            .sum();
+        let timed_spans = build_timed_spans(&spans, speed_segments, fallback_duration_us);
+        let total_duration_us: u64 = timed_spans.iter().map(|s| s.out_duration_us).sum();
         if total_duration_us == 0 {
             return Err("GIF export total duration is zero".to_string());
         }
@@ -43,6 +51,7 @@ impl GifFrameSchedule {
         Ok(Self {
             fps,
             spans,
+            timed_spans,
             total_duration_us,
             total_frames,
         })
@@ -58,16 +67,22 @@ impl GifFrameSchedule {
 
     pub fn source_time_us_for_frame(&self, frame_idx: u64) -> u64 {
         let mut remaining = self.output_time_us_for_frame(frame_idx);
-        for (i, span) in self.spans.iter().enumerate() {
-            let span_len = span.src_out_us.saturating_sub(span.src_in_us);
-            let is_last = i + 1 == self.spans.len();
-            if remaining < span_len || is_last {
-                let offset = remaining.min(span_len.saturating_sub(1));
+        for (i, span) in self.timed_spans.iter().enumerate() {
+            let out_len = span.out_duration_us;
+            let is_last = i + 1 == self.timed_spans.len();
+            if remaining < out_len || is_last {
+                let src_len = span.src_out_us.saturating_sub(span.src_in_us);
+                let src_offset = if (span.rate - 1.0).abs() < 1e-6 {
+                    remaining
+                } else {
+                    ((remaining as f64) * span.rate).round() as u64
+                };
+                let offset = src_offset.min(src_len.saturating_sub(1));
                 return span.src_in_us.saturating_add(offset);
             }
-            remaining = remaining.saturating_sub(span_len);
+            remaining = remaining.saturating_sub(out_len);
         }
-        self.spans
+        self.timed_spans
             .last()
             .map_or(0, |s| s.src_out_us.saturating_sub(1))
     }

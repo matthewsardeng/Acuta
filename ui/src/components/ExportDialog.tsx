@@ -6,7 +6,6 @@ import {
   createSignal,
   onCleanup,
 } from "solid-js";
-import { totalKeptDurationUs } from "../editorModel";
 import {
   DEFAULT_GIF_MAX_WIDTH,
   EXPORT_PRESETS,
@@ -25,6 +24,7 @@ import {
 } from "../exportModel";
 import type { ExportPresetId } from "../exportModel";
 import type { ExportJobStatus, ProjectFile } from "../ipc";
+import { computeSpeedAdjustedDurationUs } from "../speedModel";
 import { formatTimecodeUs } from "../telemetryDebugModel";
 import {
   assessExportResolutionPresets,
@@ -74,7 +74,11 @@ export function ExportDialog(props: ExportDialogProps) {
   );
 
   const keptDurationUs = createMemo(() => {
-    const kept = totalKeptDurationUs(props.project.edits);
+    const kept = computeSpeedAdjustedDurationUs(
+      props.project.edits,
+      props.project.speed_segments,
+      props.durationUs,
+    );
     return kept > 0 ? kept : props.durationUs;
   });
 

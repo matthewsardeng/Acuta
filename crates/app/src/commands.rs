@@ -660,6 +660,95 @@ pub(crate) fn reveal_recording_folder(
 }
 
 #[tauri::command]
+pub(crate) async fn load_audio_waveforms(
+    recording_folder: String,
+    bucket_count: Option<usize>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<export::AudioWaveformPeaks>, String> {
+    let recordings_dir = state.recordings_dir();
+    run_blocking("load audio waveforms", move || {
+        let valid = validate_reveal_folder_path(Path::new(&recording_folder), &recordings_dir)?;
+        let manifest_path = valid.join("recording.json");
+        let manifest = telemetry_format::RecordingManifest::read_from_file(&manifest_path)
+            .map_err(|e| format!("failed to read recording.json: {e}"))?;
+        let buckets = bucket_count.unwrap_or(600);
+        let mut peaks = Vec::new();
+        for meta in &manifest.audio_tracks {
+            let track_path = valid.join(&meta.file);
+            if !track_path.is_file() {
+                continue;
+            }
+            if let Ok(decoded) = export::decode_audio_file_48k(&track_path) {
+                if !decoded.samples.is_empty() {
+                    peaks.push(export::compute_waveform_peaks(
+                        &decoded.samples,
+                        decoded.channels,
+                        meta.kind,
+                        meta.start_us,
+                        buckets,
+                    ));
+                }
+            }
+        }
+        Ok(peaks)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn detect_audio_silences(
+    recording_folder: String,
+    track_kind: Option<telemetry_format::AudioTrackKind>,
+    threshold_db: Option<f32>,
+    min_silence_ms: Option<u64>,
+    padding_ms: Option<u64>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<export::SilenceRange>, String> {
+    let recordings_dir = state.recordings_dir();
+    run_blocking("detect audio silences", move || {
+        let valid = validate_reveal_folder_path(Path::new(&recording_folder), &recordings_dir)?;
+        let manifest_path = valid.join("recording.json");
+        let manifest = telemetry_format::RecordingManifest::read_from_file(&manifest_path)
+            .map_err(|e| format!("failed to read recording.json: {e}"))?;
+        let preferred = track_kind.unwrap_or(telemetry_format::AudioTrackKind::Mic);
+        let selected = manifest
+            .audio_tracks
+            .iter()
+            .find(|t| t.kind == preferred)
+            .or_else(|| {
+                manifest
+                    .audio_tracks
+                    .iter()
+                    .find(|t| t.kind == telemetry_format::AudioTrackKind::Mic)
+            })
+            .or_else(|| {
+                manifest
+                    .audio_tracks
+                    .iter()
+                    .find(|t| t.kind == telemetry_format::AudioTrackKind::System)
+            });
+        let Some(meta) = selected else {
+            return Ok(Vec::new());
+        };
+        let track_path = valid.join(&meta.file);
+        if !track_path.is_file() {
+            return Ok(Vec::new());
+        }
+        let decoded = export::decode_audio_file_48k(&track_path)
+            .map_err(|e| format!("failed to decode audio track: {e}"))?;
+        Ok(export::detect_silence_ranges(
+            &decoded.samples,
+            decoded.channels,
+            meta.start_us,
+            threshold_db.unwrap_or(-38.0),
+            min_silence_ms.unwrap_or(600),
+            padding_ms.unwrap_or(80),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) fn get_first_run_guidance(app: AppHandle) -> FirstRunGuidance {
     build_first_run_guidance(updater_pubkey_configured(app.config()))
 }

@@ -2482,3 +2482,53 @@
 .crop-overlay__handle--bottom {
   bottom: -4px;
 }
+
+.timeline-speed-lane {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 18px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.timeline-speed-chip {
+  position: absolute;
+  top: 0;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-glass-elevated);
+  color: var(--text-primary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transition: border-color var(--duration-fast) var(--ease-snappy),
+    background-color var(--duration-fast) var(--ease-snappy);
+}
+
+.timeline-speed-chip--selected {
+  background: var(--grey-100);
+  color: var(--grey-950);
+  border-color: var(--grey-50);
+}
+
+.speed-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-1);
+}
+
+.silence-trim__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}

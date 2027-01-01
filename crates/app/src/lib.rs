@@ -158,6 +158,8 @@ pub fn run() {
             commands::get_export_status,
             commands::reveal_export_output,
             commands::reveal_recording_folder,
+            commands::load_audio_waveforms,
+            commands::detect_audio_silences,
             commands::get_first_run_guidance,
             commands::dismiss_first_run_guidance,
             commands::open_windows_mic_settings,

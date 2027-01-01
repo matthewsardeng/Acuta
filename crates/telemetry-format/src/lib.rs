@@ -22,8 +22,8 @@ pub use project::{
     AutoZoomTriggers, ClickEffectStyle, CursorRenderer, CursorSettings, DeviceFrameKind,
     EasingCurve, EditRange, ExportSettings, FrameBackground, FrameSettings, GradientStop,
     IdleHideSettings, MicAudioSettings, PaddingSides, ProjectFile, RippleSettings, ShadowSettings,
-    SourceCrop, SpringSettings, SystemAudioSettings, ZoomEase, ZoomSegment, ZoomSegmentOrigin,
-    ZoomSettings, ZoomTarget,
+    SourceCrop, SpeedSegment, SpringSettings, SystemAudioSettings, ZoomEase, ZoomSegment,
+    ZoomSegmentOrigin, ZoomSettings, ZoomTarget,
 };
 pub use timeline::{
     derive_pointer_gestures, parse_hwnd_token, ActiveClickMarker, CaptureSpacePoint,
