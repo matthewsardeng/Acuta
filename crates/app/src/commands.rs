@@ -288,6 +288,20 @@ pub(crate) async fn resume_recording(app: AppHandle) -> Result<RecordingStatusPa
 }
 
 #[tauri::command]
+pub(crate) fn mark_zoom_moment(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<u64, String> {
+    let elapsed_us = state.recorder.mark_zoom_moment()?;
+    let elapsed_ms = elapsed_us / 1_000;
+    let _ = app.emit(
+        "recording-zoom-marked",
+        serde_json::json!({ "elapsed_ms": elapsed_ms }),
+    );
+    Ok(elapsed_ms)
+}
+
+#[tauri::command]
 pub(crate) async fn stop_recording(app: AppHandle) -> Result<CompletedRecording, String> {
     run_blocking("stop recording", move || stop_recording_blocking(&app)).await
 }
@@ -348,6 +362,104 @@ pub(crate) fn list_projects(
     state: tauri::State<'_, AppState>,
 ) -> Vec<project_store::ProjectSummary> {
     project_store::list_projects(&state.recordings_dir(), 30)
+}
+
+#[tauri::command]
+pub(crate) async fn list_library_projects(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<project_store::ProjectSummary>, String> {
+    let recordings_dir = state.recordings_dir();
+    let registry = std::sync::Arc::clone(&state.media_registry);
+    run_blocking("list library projects", move || {
+        Ok(project_store::list_library_projects(
+            &recordings_dir,
+            &registry,
+            200,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn load_project_by_path(
+    project_path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::EditorProjectWorkspace, String> {
+    project_store::open_project_by_path(
+        Path::new(&project_path),
+        &state.recordings_dir(),
+        &state.media_registry,
+    )
+}
+
+#[tauri::command]
+pub(crate) fn duplicate_editor_project(
+    project_path: String,
+    new_name: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::ProjectSummary, String> {
+    project_store::duplicate_project(
+        Path::new(&project_path),
+        new_name.as_deref(),
+        &state.recordings_dir(),
+    )
+}
+
+#[tauri::command]
+pub(crate) fn rename_editor_project(
+    project_path: String,
+    new_name: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::ProjectSummary, String> {
+    project_store::rename_project(Path::new(&project_path), &new_name, &state.recordings_dir())
+}
+
+#[tauri::command]
+pub(crate) fn delete_editor_project(
+    project_path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    project_store::delete_project(Path::new(&project_path), &state.recordings_dir())
+}
+
+#[tauri::command]
+pub(crate) fn relink_editor_project(
+    project_path: String,
+    recording_folder: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::ProjectSummary, String> {
+    project_store::relink_project_recording(
+        Path::new(&project_path),
+        Path::new(&recording_folder),
+        &state.recordings_dir(),
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn import_external_video(
+    source_path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::EditorProjectWorkspace, String> {
+    let recordings_dir = state.recordings_dir();
+    let registry = std::sync::Arc::clone(&state.media_registry);
+    run_blocking("import external video", move || {
+        project_store::import_external_video(Path::new(&source_path), &recordings_dir, &registry)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn import_external_video_bytes(
+    file_name: String,
+    bytes: Vec<u8>,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::EditorProjectWorkspace, String> {
+    let recordings_dir = state.recordings_dir();
+    let registry = std::sync::Arc::clone(&state.media_registry);
+    run_blocking("import external video bytes", move || {
+        project_store::import_external_video_bytes(&file_name, &bytes, &recordings_dir, &registry)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -430,6 +542,201 @@ pub(crate) fn register_background_image(
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
     debug_viewer::register_background_image_file(Path::new(&path), &state.media_registry)
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct WebcamAssetInfo {
+    pub path: String,
+    pub media_url: String,
+}
+
+#[tauri::command]
+pub(crate) fn register_webcam_video(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<WebcamAssetInfo, String> {
+    let canonical = Path::new(&path)
+        .canonicalize()
+        .map_err(|e| format!("invalid webcam video path: {e}"))?;
+    if !canonical.is_file() {
+        return Err("webcam path is not a file".to_string());
+    }
+    let ext = canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "mp4" | "webm" | "mov") {
+        return Err(format!(
+            "unsupported webcam video format '.{ext}' (expected mp4, webm, or mov)"
+        ));
+    }
+    let tok = state.media_registry.register_video(canonical.clone());
+    Ok(WebcamAssetInfo {
+        path: canonical.to_string_lossy().into_owned(),
+        media_url: debug_viewer::media_url_for_token(&tok),
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn save_webcam_recording(
+    recording_folder: String,
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    start_us: u64,
+    state: tauri::State<'_, AppState>,
+) -> Result<WebcamAssetInfo, String> {
+    let recordings_dir = state.recordings_dir();
+    let registry = std::sync::Arc::clone(&state.media_registry);
+    run_blocking("save webcam recording", move || {
+        let valid = validate_reveal_folder_path(Path::new(&recording_folder), &recordings_dir)?;
+        let out_path = valid.join("webcam.webm");
+        std::fs::write(&out_path, &bytes)
+            .map_err(|e| format!("failed to write webcam.webm: {e}"))?;
+        let manifest_path = valid.join("recording.json");
+        let mut manifest = telemetry_format::RecordingManifest::read_from_file(&manifest_path)
+            .map_err(|e| format!("failed to read recording.json: {e}"))?;
+        manifest.webcam = Some(telemetry_format::WebcamTrackMetadata {
+            file: "webcam.webm".to_string(),
+            width: width.max(16),
+            height: height.max(16),
+            start_us,
+            device_name: None,
+        });
+        manifest
+            .write_to_file(&manifest_path)
+            .map_err(|e| format!("failed to update recording.json: {e}"))?;
+        let canon = out_path.canonicalize().unwrap_or(out_path);
+        let tok = registry.register_video(canon.clone());
+        Ok(WebcamAssetInfo {
+            path: canon.to_string_lossy().into_owned(),
+            media_url: debug_viewer::media_url_for_token(&tok),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn emit_shortcut_cap(
+    label: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<u64, String> {
+    let trimmed = label.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    let is_special = upper == "ESC"
+        || (upper.starts_with('F')
+            && upper.len() <= 3
+            && upper[1..]
+                .parse::<u8>()
+                .is_ok_and(|n| (1..=12).contains(&n)));
+    if trimmed.is_empty() || (!trimmed.contains('+') && !is_special) {
+        return Err("only modifier shortcuts or Esc/F1-F12 keys are allowed".to_string());
+    }
+    state.recorder.emit_shortcut_cap(trimmed.to_string())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct DesktopWallpaperInfo {
+    pub path: String,
+    pub media_url: String,
+}
+
+fn discover_desktop_wallpaper_path() -> Result<std::path::PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let omarchy_bg = std::path::PathBuf::from(home)
+                .join(".config")
+                .join("omarchy")
+                .join("current")
+                .join("background");
+            if let Ok(resolved) = std::fs::canonicalize(&omarchy_bg) {
+                if resolved.is_file() {
+                    return Ok(resolved);
+                }
+            }
+        }
+        for key in ["picture-uri-dark", "picture-uri"] {
+            if let Ok(out) = std::process::Command::new("gsettings")
+                .args(["get", "org.gnome.desktop.background", key])
+                .output()
+            {
+                if out.status.success() {
+                    let raw = String::from_utf8_lossy(&out.stdout)
+                        .trim()
+                        .trim_matches('\'')
+                        .trim_matches('"')
+                        .to_string();
+                    let stripped = raw.strip_prefix("file://").unwrap_or(&raw);
+                    let path = std::path::PathBuf::from(stripped);
+                    if path.is_file() {
+                        return Ok(path);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "tell application \"System Events\" to get POSIX path of (get picture of current desktop)",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let path = std::path::PathBuf::from(raw);
+                if path.is_file() {
+                    return Ok(path);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(out) = std::process::Command::new("reg")
+            .args(["query", "HKCU\\Control Panel\\Desktop", "/v", "WallPaper"])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if let Some((_, rest)) = line.split_once("REG_SZ") {
+                        let path = std::path::PathBuf::from(rest.trim());
+                        if path.is_file() {
+                            return Ok(path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Err("could not locate the current desktop wallpaper".to_string())
+}
+
+#[tauri::command]
+pub(crate) fn get_desktop_wallpaper(
+    state: tauri::State<'_, AppState>,
+) -> Result<DesktopWallpaperInfo, String> {
+    let path = discover_desktop_wallpaper_path()?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return Err(format!(
+            "unsupported wallpaper image format '.{ext}' (expected png, jpg, or webp)"
+        ));
+    }
+    let media_url = debug_viewer::register_background_image_file(&path, &state.media_registry)?;
+    Ok(DesktopWallpaperInfo {
+        path: path.to_string_lossy().into_owned(),
+        media_url,
+    })
 }
 
 #[tauri::command]
@@ -540,6 +847,212 @@ pub(crate) fn reveal_recording_folder(
             .map_err(|e| format!("failed to open file manager: {e}"))?;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn load_audio_waveforms(
+    recording_folder: String,
+    bucket_count: Option<usize>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<export::AudioWaveformPeaks>, String> {
+    let recordings_dir = state.recordings_dir();
+    run_blocking("load audio waveforms", move || {
+        let valid = validate_reveal_folder_path(Path::new(&recording_folder), &recordings_dir)?;
+        let manifest_path = valid.join("recording.json");
+        let manifest = telemetry_format::RecordingManifest::read_from_file(&manifest_path)
+            .map_err(|e| format!("failed to read recording.json: {e}"))?;
+        let buckets = bucket_count.unwrap_or(600);
+        let mut peaks = Vec::new();
+        for meta in &manifest.audio_tracks {
+            let track_path = valid.join(&meta.file);
+            if !track_path.is_file() {
+                continue;
+            }
+            if let Ok(decoded) = export::decode_audio_file_48k(&track_path) {
+                if !decoded.samples.is_empty() {
+                    peaks.push(export::compute_waveform_peaks(
+                        &decoded.samples,
+                        decoded.channels,
+                        meta.kind,
+                        meta.start_us,
+                        buckets,
+                    ));
+                }
+            }
+        }
+        Ok(peaks)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn detect_audio_silences(
+    recording_folder: String,
+    track_kind: Option<telemetry_format::AudioTrackKind>,
+    threshold_db: Option<f32>,
+    min_silence_ms: Option<u64>,
+    padding_ms: Option<u64>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<export::SilenceRange>, String> {
+    let recordings_dir = state.recordings_dir();
+    run_blocking("detect audio silences", move || {
+        let valid = validate_reveal_folder_path(Path::new(&recording_folder), &recordings_dir)?;
+        let manifest_path = valid.join("recording.json");
+        let manifest = telemetry_format::RecordingManifest::read_from_file(&manifest_path)
+            .map_err(|e| format!("failed to read recording.json: {e}"))?;
+        let preferred = track_kind.unwrap_or(telemetry_format::AudioTrackKind::Mic);
+        let selected = manifest
+            .audio_tracks
+            .iter()
+            .find(|t| t.kind == preferred)
+            .or_else(|| {
+                manifest
+                    .audio_tracks
+                    .iter()
+                    .find(|t| t.kind == telemetry_format::AudioTrackKind::Mic)
+            })
+            .or_else(|| {
+                manifest
+                    .audio_tracks
+                    .iter()
+                    .find(|t| t.kind == telemetry_format::AudioTrackKind::System)
+            });
+        let Some(meta) = selected else {
+            return Ok(Vec::new());
+        };
+        let track_path = valid.join(&meta.file);
+        if !track_path.is_file() {
+            return Ok(Vec::new());
+        }
+        let decoded = export::decode_audio_file_48k(&track_path)
+            .map_err(|e| format!("failed to decode audio track: {e}"))?;
+        Ok(export::detect_silence_ranges(
+            &decoded.samples,
+            decoded.channels,
+            meta.start_us,
+            threshold_db.unwrap_or(-38.0),
+            min_silence_ms.unwrap_or(600),
+            padding_ms.unwrap_or(80),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn list_caption_models() -> export::CaptionModelsResponse {
+    export::list_caption_models(&export::default_models_dir())
+}
+
+#[tauri::command]
+pub(crate) async fn download_caption_model(
+    model_id: String,
+) -> Result<export::CaptionModelsResponse, String> {
+    run_blocking("download caption model", move || {
+        let spec = export::find_caption_model_spec(&model_id)
+            .ok_or_else(|| format!("unknown caption model '{model_id}'"))?;
+        let models_dir = export::default_models_dir();
+        std::fs::create_dir_all(&models_dir)
+            .map_err(|e| format!("failed to create models directory: {e}"))?;
+        let target = models_dir.join(spec.filename);
+        if target.is_file() {
+            return Ok(export::list_caption_models(&models_dir));
+        }
+        let part = models_dir.join(format!("{}.part", spec.filename));
+        let status = std::process::Command::new("curl")
+            .args(["-fSL", "--retry", "2", "-o"])
+            .arg(&part)
+            .arg(spec.url)
+            .status()
+            .map_err(|e| format!("failed to launch curl for model download: {e}"))?;
+        if !status.success() {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!(
+                "model download failed with exit status {status} (check network access)"
+            ));
+        }
+        if let Err(err) = std::fs::rename(&part, &target) {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("failed to finalize downloaded model: {err}"));
+        }
+        Ok(export::list_caption_models(&models_dir))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn transcribe_recording_captions(
+    recording_folder: String,
+    model_id: Option<String>,
+    track_kind: Option<telemetry_format::AudioTrackKind>,
+    state: tauri::State<'_, AppState>,
+) -> Result<export::OfflineTranscriptionResult, String> {
+    let recordings_dir = state.recordings_dir();
+    run_blocking("transcribe recording captions", move || {
+        let valid = validate_reveal_folder_path(Path::new(&recording_folder), &recordings_dir)?;
+        let manifest_path = valid.join("recording.json");
+        let manifest = telemetry_format::RecordingManifest::read_from_file(&manifest_path)
+            .map_err(|e| format!("failed to read recording.json: {e}"))?;
+        let preferred = track_kind.unwrap_or(telemetry_format::AudioTrackKind::Mic);
+        let selected = manifest
+            .audio_tracks
+            .iter()
+            .find(|t| t.kind == preferred)
+            .or_else(|| {
+                manifest
+                    .audio_tracks
+                    .iter()
+                    .find(|t| t.kind == telemetry_format::AudioTrackKind::Mic)
+            })
+            .or_else(|| {
+                manifest
+                    .audio_tracks
+                    .iter()
+                    .find(|t| t.kind == telemetry_format::AudioTrackKind::System)
+            });
+        let Some(meta) = selected else {
+            return Ok(export::OfflineTranscriptionResult {
+                engine: "none".to_string(),
+                segments: Vec::new(),
+                note: Some("Recording has no audio tracks to transcribe.".to_string()),
+            });
+        };
+        let track_path = valid.join(&meta.file);
+        if !track_path.is_file() {
+            return Ok(export::OfflineTranscriptionResult {
+                engine: "none".to_string(),
+                segments: Vec::new(),
+                note: Some("Audio track file is missing.".to_string()),
+            });
+        }
+        let decoded = export::decode_audio_file_48k(&track_path)
+            .map_err(|e| format!("failed to decode audio track: {e}"))?;
+        let chosen_model = model_id.unwrap_or_else(|| "tiny.en".to_string());
+        export::transcribe_audio_offline(
+            &decoded.samples,
+            decoded.channels,
+            meta.start_us,
+            &export::default_models_dir(),
+            &chosen_model,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn export_captions_file(
+    recording_folder: String,
+    format: String,
+    segments: Vec<telemetry_format::CaptionSegment>,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let valid = validate_reveal_folder_path(Path::new(&recording_folder), &state.recordings_dir())?;
+    let (filename, contents) = match format.trim().to_ascii_lowercase().as_str() {
+        "vtt" | "webvtt" => ("captions.vtt", export::format_captions_vtt(&segments)),
+        _ => ("captions.srt", export::format_captions_srt(&segments)),
+    };
+    let out_path = valid.join(filename);
+    std::fs::write(&out_path, contents).map_err(|e| format!("failed to write {filename}: {e}"))?;
+    Ok(out_path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]

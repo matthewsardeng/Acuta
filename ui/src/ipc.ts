@@ -66,9 +66,13 @@ export interface CapturePreferences {
   quality_mode?: "standard" | "pristine";
 }
 
+export type ThemePreference = "system" | "dark" | "light";
+
 export interface AppSettings {
   global_hotkey: string;
   pause_hotkey: string;
+  zoom_mark_hotkey?: string;
+  theme?: ThemePreference;
   countdown_seconds: number;
   recordings_dir: string;
   show_debug_stats: boolean;
@@ -243,12 +247,118 @@ export interface CaptureTargetManifest {
   output_size_px: { width: number; height: number };
 }
 
+export interface WebcamTrackMetadata {
+  file: string;
+  width: number;
+  height: number;
+  start_us: number;
+  device_name?: string;
+}
+
+export interface WebcamAssetInfo {
+  path: string;
+  media_url: string;
+}
+
+export type WebcamShape = "circle" | "rounded_rect" | "square" | "unknown";
+export type WebcamZoomBehavior = "keep" | "shrink" | "dodge" | "unknown";
+
+export interface WebcamSettings {
+  enabled: boolean;
+  video_path?: string | null;
+  start_offset_ms: number;
+  shape: WebcamShape;
+  pos_x: number;
+  pos_y: number;
+  size_ratio: number;
+  corner_radius_px: number;
+  mirror_x: boolean;
+  crop_zoom: number;
+  border_width_px: number;
+  border_color: string;
+  shadow_opacity: number;
+  zoom_behavior: WebcamZoomBehavior;
+  shrink_scale: number;
+}
+
+export type ShortcutHudPosition =
+  | "bottom_center"
+  | "bottom_left"
+  | "bottom_right"
+  | "top_center"
+  | "unknown";
+
+export interface ShortcutCapEvent {
+  id: string;
+  t_us: number;
+  duration_ms: number;
+  label: string;
+}
+
+export interface ShortcutHudSettings {
+  enabled: boolean;
+  position: ShortcutHudPosition;
+  font_size_px: number;
+  hold_ms: number;
+  events: Array<ShortcutCapEvent>;
+}
+
+export type CaptionStyle = "minimal" | "highlight_word" | "boxed" | "unknown";
+export type CaptionPosition = "bottom" | "top" | "center" | "unknown";
+
+export interface CaptionWord {
+  start_us: number;
+  end_us: number;
+  text: string;
+}
+
+export interface CaptionSegment {
+  id: string;
+  start_us: number;
+  end_us: number;
+  text: string;
+  words: Array<CaptionWord>;
+}
+
+export interface CaptionSettings {
+  enabled: boolean;
+  style: CaptionStyle;
+  position: CaptionPosition;
+  font_size_px: number;
+  max_words_per_line: number;
+  model_id: string;
+  segments: Array<CaptionSegment>;
+}
+
+export interface CaptionModelInfo {
+  id: string;
+  label: string;
+  size_mb: number;
+  filename: string;
+  url: string;
+  installed: boolean;
+  path?: string | null;
+}
+
+export interface CaptionModelsResponse {
+  models_dir: string;
+  whisper_cli_path?: string | null;
+  models: Array<CaptionModelInfo>;
+}
+
+export interface OfflineTranscriptionResult {
+  engine: string;
+  segments: Array<CaptionSegment>;
+  note?: string | null;
+}
+
 export interface RecordingManifestData {
   schema_version: number;
   qpc_freq: number;
   t0_qpc: number;
   segments: Array<RecordingSegment>;
   target?: CaptureTargetManifest;
+  webcam?: WebcamTrackMetadata;
   video?: {
     file: string;
     codec: string;
@@ -366,6 +476,59 @@ export interface EditRange {
   src_out_us: number;
 }
 
+export interface SpeedSegment {
+  id: string;
+  start_us: number;
+  end_us: number;
+  rate: number;
+}
+
+export interface AudioWaveformPeaks {
+  kind: "system" | "mic";
+  start_us: number;
+  duration_us: number;
+  bucket_count: number;
+  peaks: Array<number>;
+}
+
+export interface SilenceRange {
+  start_us: number;
+  end_us: number;
+}
+
+export type PrivacyMaskKind = "pixelate" | "blur" | "solid" | "unknown";
+
+export interface PrivacyMask {
+  id: string;
+  start_us: number;
+  end_us: number;
+  kind: PrivacyMaskKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  strength: number;
+  corner_radius_px: number;
+  color: string;
+}
+
+export type AnnotationKind = "arrow" | "box" | "callout" | "unknown";
+
+export interface AnnotationItem {
+  id: string;
+  start_us: number;
+  end_us: number;
+  kind: AnnotationKind;
+  x: number;
+  y: number;
+  x2: number;
+  y2: number;
+  color: string;
+  stroke_width_px: number;
+  text: string;
+  font_size_px: number;
+}
+
 export type CursorRenderer = "vector" | "bitmap";
 
 export interface SpringSettings {
@@ -379,8 +542,17 @@ export interface IdleHideSettings {
   fade_ms: number;
 }
 
+export type ClickEffectStyle =
+  | "ripple"
+  | "double_ring"
+  | "spotlight"
+  | "burst"
+  | "unknown";
+
 export interface RippleSettings {
   enabled: boolean;
+  style?: ClickEffectStyle;
+  color?: string;
   radius: number;
   duration_ms: number;
   opacity: number;
@@ -389,6 +561,11 @@ export interface RippleSettings {
 export interface CursorSettings {
   renderer: CursorRenderer;
   size: number;
+  keep_size_constant_on_zoom?: boolean;
+  sway_strength?: number;
+  click_bounce_strength?: number;
+  motion_blur_strength?: number;
+  loop_cursor?: boolean;
   spring: SpringSettings;
   idle_hide: IdleHideSettings;
   ripple: RippleSettings;
@@ -398,6 +575,7 @@ export interface AutoZoomTriggers {
   click: boolean;
   focus: boolean;
   caret: boolean;
+  zoom_mark?: boolean;
 }
 
 export type EasingCurve =
@@ -464,11 +642,51 @@ export interface ShadowSettings {
   offset_y: number;
 }
 
+export type AspectRatioPreset =
+  | "auto"
+  | "ratio_16x9"
+  | "ratio_9x16"
+  | "ratio_1x1"
+  | "ratio_4x5"
+  | "ratio_4x3"
+  | "unknown";
+
+export type DeviceFrameKind =
+  | "none"
+  | "window_dark"
+  | "window_light"
+  | "browser"
+  | "phone"
+  | "unknown";
+
+export interface SourceCrop {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface PaddingSides {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface DesktopWallpaperInfo {
+  path: string;
+  media_url: string;
+}
+
 export interface FrameSettings {
   background: FrameBackground;
   padding_px: number;
+  padding_sides?: PaddingSides | null;
   corner_radius_px: number;
   shadow: ShadowSettings;
+  aspect_ratio?: AspectRatioPreset;
+  crop?: SourceCrop;
+  device_frame?: DeviceFrameKind;
 }
 
 export interface SystemAudioSettings {
@@ -503,6 +721,12 @@ export interface ProjectFile {
   schema_version: number;
   recording_path: string;
   edits: Array<EditRange>;
+  speed_segments?: Array<SpeedSegment>;
+  privacy_masks?: Array<PrivacyMask>;
+  annotations?: Array<AnnotationItem>;
+  webcam?: WebcamSettings;
+  shortcut_hud?: ShortcutHudSettings;
+  captions?: CaptionSettings;
   cursor: CursorSettings;
   zoom: ZoomSettings;
   frame: FrameSettings;
@@ -516,12 +740,20 @@ export interface ProjectSummary {
   name: string;
   edit_count: number;
   zoom_segment_count: number;
+  modified_ms?: number;
+  duration_us?: number;
+  width?: number;
+  height?: number;
+  recording_missing?: boolean;
+  imported?: boolean;
+  thumbnail_url?: string | null;
 }
 
 export interface EditorProjectWorkspace {
   project_path: string;
   recording_folder: string;
   media_url: string | null;
+  webcam_url?: string | null;
   frame_rate_hint: number;
   duration_us: number;
   click_timestamps_us?: Array<number>;

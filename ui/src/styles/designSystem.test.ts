@@ -22,18 +22,23 @@ interface Rgba {
   a: number;
 }
 
-function parseTokens(css: string): Map<string, string> {
+function parseBlockTokens(
+  css: string,
+  selectorRegex: RegExp,
+): Map<string, string> {
   const map = new Map<string, string>();
-  const rootMatch = css.match(/:root\s*\{([^}]*)\}/);
-  if (!rootMatch) {
+  const match = css.match(selectorRegex);
+  if (!match) {
     return map;
   }
-  for (const match of rootMatch[1].matchAll(
-    /(--[a-z0-9-]+)\s*:\s*([^;]+);/gi,
-  )) {
-    map.set(match[1].trim(), match[2].trim());
+  for (const entry of match[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+    map.set(entry[1].trim(), entry[2].trim());
   }
   return map;
+}
+
+function parseTokens(css: string): Map<string, string> {
+  return parseBlockTokens(css, /:root\s*\{([^}]*)\}/);
 }
 
 function parseColor(value: string): Rgba {
@@ -219,6 +224,59 @@ describe("Design System Tokens & WCAG AA Contrast Audit", () => {
     }
   });
 
+  it("meets WCAG 2.1 AA contrast (>= 4.5:1) on light theme text/surface pairs", () => {
+    const light = parseBlockTokens(
+      tokensCss,
+      /:root\[data-theme="light"\]\s*\{([^}]*)\}/,
+    );
+    expect(light.get("color-scheme")).toBeUndefined();
+    const fallbackBg = parseColor(light.get("--surface-fallback") ?? "");
+    const glass = parseColor(light.get("--surface-glass") ?? "");
+    const glassElevated = parseColor(
+      light.get("--surface-glass-elevated") ?? "",
+    );
+    const controlHover = parseColor(light.get("--surface-control-hover") ?? "");
+    const controlActive = parseColor(
+      light.get("--surface-control-active") ?? "",
+    );
+    const textPrimary = parseColor(light.get("--text-primary") ?? "");
+    const textSecondary = parseColor(light.get("--text-secondary") ?? "");
+    const textMuted = parseColor(light.get("--text-muted") ?? "");
+    const textOnAccent = parseColor(light.get("--text-on-accent") ?? "");
+    const accentFg = parseColor(light.get("--accent-record-fg") ?? "");
+
+    for (const backdrop of [fallbackBg, parseColor("#ffffff")]) {
+      const glassSurface = compositeOver(glass, backdrop);
+      const elevatedSurface = compositeOver(glassElevated, backdrop);
+      const hoverSurface = compositeOver(controlHover, glassSurface);
+      const activeSurface = compositeOver(controlActive, glassSurface);
+      for (const surface of [
+        glassSurface,
+        elevatedSurface,
+        hoverSurface,
+        activeSurface,
+      ]) {
+        expect(contrastRatio(textPrimary, surface)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(textSecondary, surface)).toBeGreaterThanOrEqual(
+          4.5,
+        );
+      }
+      expect(contrastRatio(textMuted, glassSurface)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+      expect(contrastRatio(accentFg, glassSurface)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    for (const accentToken of [
+      "--accent-record",
+      "--accent-record-hover",
+      "--accent-record-active",
+    ]) {
+      const fill = parseColor(light.get(accentToken) ?? "");
+      expect(contrastRatio(textOnAccent, fill)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it("keeps all CSS transition/animation durations <= 180 ms and respects prefers-reduced-motion", () => {
     for (const css of [tokensCss, iconsCss, appCss]) {
       for (const match of css.matchAll(/(\d+(?:\.\d+)?)(ms|s)\b/g)) {
@@ -258,7 +316,7 @@ describe("Design System Tokens & WCAG AA Contrast Audit", () => {
     expect(exportDialogSrc).toContain("prevFocus.focus()");
     expect(exportDialogSrc).toContain("<output");
 
-    expect(editorShellSrc).toContain("keyboardDisabled={showExportDialog()}");
+    expect(editorShellSrc).toMatch(/keyboardDisabled=\{showExportDialog\(\)/);
     expect(editorShellSrc).toContain('key === "e"');
     expect(editorShellSrc).toContain('<h1 class="editor-toolbar__title">');
     expect(editorShellSrc).toContain('role="alert"');

@@ -106,6 +106,9 @@ function generateFuzzCase(seed: number): CursorBakeInput {
     rippleEnabled,
     rippleDurationMs: 320,
     rippleOpacity: Math.fround(0.45),
+    swayStrength: (seed & 1) === 0 ? Math.fround(0.4) : 0.0,
+    loopCursor: seed % 5 === 0,
+    loopBlendMs: 450,
   };
 
   return {

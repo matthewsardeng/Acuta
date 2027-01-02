@@ -45,13 +45,68 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
   });
 
   it("selects sqrt(2) size buckets cleanly across 1x, 2x, and 3x zoom and caches results", () => {
-    const px1x = computeEffectiveCursorPx(1920, 1080, 1920, 1080, 1.0, 0);
-    const px2x = computeEffectiveCursorPx(1920, 1080, 1920, 1080, 2.0, 0);
-    const px3x = computeEffectiveCursorPx(1920, 1080, 1920, 1080, 3.0, 0);
+    const px1x = computeEffectiveCursorPx(
+      1920,
+      1080,
+      1920,
+      1080,
+      1.0,
+      0,
+      32,
+      1.0,
+      false,
+    );
+    const px2x = computeEffectiveCursorPx(
+      1920,
+      1080,
+      1920,
+      1080,
+      2.0,
+      0,
+      32,
+      1.0,
+      false,
+    );
+    const px3x = computeEffectiveCursorPx(
+      1920,
+      1080,
+      1920,
+      1080,
+      3.0,
+      0,
+      32,
+      1.0,
+      false,
+    );
     expect(selectCursorBucketPx(px1x)).toBe(32);
     expect(selectCursorBucketPx(px2x)).toBe(64);
     expect(selectCursorBucketPx(px3x)).toBe(128);
     expect(atlasWasm.selectBucketPx(px3x)).toBe(128);
+
+    const const2x = computeEffectiveCursorPx(
+      1920,
+      1080,
+      1920,
+      1080,
+      2.0,
+      0,
+      32,
+      1.0,
+      true,
+    );
+    const const3x = computeEffectiveCursorPx(
+      1920,
+      1080,
+      1920,
+      1080,
+      3.0,
+      0,
+      32,
+      1.0,
+      true,
+    );
+    expect(selectCursorBucketPx(const2x)).toBe(32);
+    expect(selectCursorBucketPx(const3x)).toBe(32);
 
     const a1 = atlasWasm.getOrRasterizeAtlas(96);
     const a2 = atlasWasm.getOrRasterizeAtlas(100);
@@ -132,16 +187,16 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     expect([...premul]).toEqual([128, 64, 0, 128, 0, 0, 0, 0]);
   });
 
-  it("packs 256-byte framing, gradient, shadow, ripple, and cursor uniforms cleanly", () => {
+  it("packs 752-byte framing, crop, device-frame, gradient, shadow, ripple, cursor, mask, annotation, and webcam uniforms cleanly", () => {
     const linearWhite = parseHexColorLinear("#ffffff");
     expect(linearWhite[0]).toBeCloseTo(1.0, 6);
 
     const u = computeCompositorUniforms(
+      3840,
+      2160,
       1920,
       1080,
-      1920,
-      1080,
-      2.0,
+      1.0,
       0.5,
       0.5,
       true,
@@ -151,6 +206,9 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
       0.35,
       {
         cornerRadiusPx: 16,
+        paddingSides: { top: 20, right: 40, bottom: 80, left: 100 },
+        crop: { left: 0.25, top: 0.1, right: 0.25, bottom: 0.1 },
+        deviceFrame: "browser",
         shadow: { blur: 32, opacity: 0.45, offsetY: 12 },
         background: {
           kind: "gradient",
@@ -161,8 +219,8 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
           ],
         },
         cursor: {
-          srcX: 960,
-          srcY: 540,
+          srcX: 1920,
+          srcY: 1080,
           baseSizeSrcPx: 32,
           scale: 1.0,
           alpha: 1.0,
@@ -172,8 +230,8 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
           isPremultiplied: true,
         },
         ripple: {
-          srcX: 960,
-          srcY: 540,
+          srcX: 1920,
+          srcY: 1080,
           radiusSrcPx: 24,
           alpha: 0.4,
         },
@@ -181,6 +239,7 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     );
 
     expect(u.byteLength).toBe(COMPOSITOR_UNIFORMS_BYTE_SIZE);
+    expect(u.byteLength).toBe(752);
     expect(u[20]).toBe(16);
     expect(u[21]).toBe(32);
     expect(u[22]).toBeCloseTo(0.45, 5);
@@ -191,5 +250,142 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     expect(u[56]).toBe(1.0);
     expect(u[57]).toBe(1.0);
     expect(u[63]).toBeCloseTo(0.4, 5);
+    expect(u[72]).toBe(3.0);
+    expect(u[73]).toBeGreaterThanOrEqual(30);
+    expect(u[4]).toBeGreaterThanOrEqual(100);
+    expect(u[5]).toBeGreaterThanOrEqual(20 + u[73]);
+    expect(u[76]).toBe(0);
+    expect(u[77]).toBe(0);
+    expect(u[78]).toBe(0);
+    const sx0 = u[8] * (u[4] + 0.5) + u[10];
+    const sy0 = u[13] * (u[5] + 0.5) + u[14];
+    expect(Math.abs(sx0 - 960.5)).toBeLessThan(1.5);
+    expect(Math.abs(sy0 - 216.5)).toBeLessThan(1.5);
+
+    const uOverlays = computeCompositorUniforms(
+      1920,
+      1080,
+      1920,
+      1080,
+      2.0,
+      0.5,
+      0.5,
+      true,
+      0,
+      0,
+      "catmull_rom",
+      0.35,
+      {
+        privacyMasks: [
+          {
+            id: "m1",
+            start_us: 0,
+            end_us: 1_000_000,
+            kind: "pixelate",
+            x: 0.25,
+            y: 0.25,
+            width: 0.25,
+            height: 0.25,
+            strength: 20,
+            corner_radius_px: 8,
+            color: "#111214",
+          },
+        ],
+        annotations: [
+          {
+            id: "a1",
+            start_us: 0,
+            end_us: 1_000_000,
+            kind: "arrow",
+            x: 0.5,
+            y: 0.5,
+            x2: 0.6,
+            y2: 0.6,
+            color: "#FFFFFF",
+            stroke_width_px: 4,
+            text: "",
+            font_size_px: 22,
+          },
+        ],
+        hasCalloutOverlayTex: true,
+      },
+    );
+    expect(uOverlays[76]).toBe(1);
+    expect(uOverlays[77]).toBe(1);
+    expect(uOverlays[78]).toBe(1);
+    expect(uOverlays[80]).toBe(480);
+    expect(uOverlays[81]).toBe(270);
+    expect(uOverlays[82]).toBe(960);
+    expect(uOverlays[83]).toBe(540);
+    expect(Math.abs(uOverlays[128] - 960)).toBeLessThan(1.5);
+    expect(Math.abs(uOverlays[129] - 540)).toBeLessThan(1.5);
+    expect(Math.abs(uOverlays[130] - 1344)).toBeLessThan(2.0);
+    expect(Math.abs(uOverlays[131] - 756)).toBeLessThan(2.0);
+
+    const wcBase = {
+      enabled: true,
+      video_path: null,
+      start_offset_ms: 0,
+      shape: "circle" as const,
+      pos_x: 0.88,
+      pos_y: 0.84,
+      size_ratio: 0.22,
+      corner_radius_px: 18,
+      mirror_x: true,
+      crop_zoom: 1.0,
+      border_width_px: 2,
+      border_color: "#FFFFFF",
+      shadow_opacity: 0.45,
+      zoom_behavior: "shrink" as const,
+      shrink_scale: 0.65,
+    };
+    const uWc1 = computeCompositorUniforms(
+      1920,
+      1080,
+      1920,
+      1080,
+      1.0,
+      0.5,
+      0.5,
+      true,
+      0,
+      0,
+      "catmull_rom",
+      0.35,
+      { webcam: wcBase },
+    );
+    const uWc2 = computeCompositorUniforms(
+      1920,
+      1080,
+      1920,
+      1080,
+      2.0,
+      0.5,
+      0.5,
+      true,
+      0,
+      0,
+      "catmull_rom",
+      0.35,
+      { webcam: wcBase },
+    );
+    expect(uWc2[178]).toBeLessThan(uWc1[178] * 0.7);
+    expect(uWc2[180]).toBe(1.0);
+    const uDodge = computeCompositorUniforms(
+      1920,
+      1080,
+      1920,
+      1080,
+      2.0,
+      0.86,
+      0.82,
+      true,
+      0,
+      0,
+      "catmull_rom",
+      0.35,
+      { webcam: { ...wcBase, zoom_behavior: "dodge" } },
+    );
+    expect(uDodge[176]).toBeLessThan(400);
   });
 });

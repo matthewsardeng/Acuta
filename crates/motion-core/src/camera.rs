@@ -81,6 +81,7 @@ pub struct AutoZoomTriggersSpec {
     pub click: bool,
     pub focus: bool,
     pub caret: bool,
+    pub zoom_mark: bool,
 }
 
 impl Default for AutoZoomTriggersSpec {
@@ -89,6 +90,7 @@ impl Default for AutoZoomTriggersSpec {
             click: true,
             focus: true,
             caret: true,
+            zoom_mark: true,
         }
     }
 }
@@ -137,6 +139,7 @@ pub enum AutoZoomTriggerKind {
     Click = 0,
     Focus = 1,
     Caret = 2,
+    ZoomMark = 3,
 }
 
 impl AutoZoomTriggerKind {
@@ -144,7 +147,8 @@ impl AutoZoomTriggerKind {
         match code {
             0 => Self::Click,
             1 => Self::Focus,
-            _ => Self::Caret,
+            2 => Self::Caret,
+            _ => Self::ZoomMark,
         }
     }
 }
@@ -166,6 +170,19 @@ impl AutoZoomTriggerEvent {
         Self {
             t_us,
             kind: AutoZoomTriggerKind::Click,
+            x,
+            y,
+            rect_x: 0.0,
+            rect_y: 0.0,
+            rect_w: 0.0,
+            rect_h: 0.0,
+        }
+    }
+
+    pub fn zoom_mark(t_us: u64, x: f32, y: f32) -> Self {
+        Self {
+            t_us,
+            kind: AutoZoomTriggerKind::ZoomMark,
             x,
             y,
             rect_x: 0.0,
@@ -285,6 +302,7 @@ pub fn generate_auto_zoom_segments(
                     AutoZoomTriggerKind::Click => cfg.triggers.click,
                     AutoZoomTriggerKind::Focus => cfg.triggers.focus,
                     AutoZoomTriggerKind::Caret => cfg.triggers.caret,
+                    AutoZoomTriggerKind::ZoomMark => cfg.triggers.zoom_mark,
                 }
         })
         .collect();
@@ -322,7 +340,10 @@ pub fn generate_auto_zoom_segments(
         if let Some(last) = clusters.last_mut() {
             if win_start <= last.end_us.saturating_add(min_gap_us) {
                 last.end_us = last.end_us.max(win_end);
-                last.has_click |= ev.kind == AutoZoomTriggerKind::Click;
+                last.has_click |= matches!(
+                    ev.kind,
+                    AutoZoomTriggerKind::Click | AutoZoomTriggerKind::ZoomMark
+                );
                 last.min_x = last.min_x.min(ev.x);
                 last.max_x = last.max_x.max(ev.x);
                 last.min_y = last.min_y.min(ev.y);
@@ -337,7 +358,10 @@ pub fn generate_auto_zoom_segments(
         clusters.push(TriggerCluster {
             start_us: win_start,
             end_us: win_end,
-            has_click: ev.kind == AutoZoomTriggerKind::Click,
+            has_click: matches!(
+                ev.kind,
+                AutoZoomTriggerKind::Click | AutoZoomTriggerKind::ZoomMark
+            ),
             min_x: ev.x,
             max_x: ev.x,
             min_y: ev.y,

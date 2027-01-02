@@ -564,3 +564,22 @@ fn fuzz_corrupt_and_truncated_logs_zero_panics() {
         }
     }
 }
+
+#[test]
+fn zoom_mark_marker_round_trips_with_coordinates() {
+    let mut meta = BTreeMap::new();
+    meta.insert("x".to_string(), MarkerValue::Float(1280.5));
+    meta.insert("y".to_string(), MarkerValue::Float(720.25));
+    let record = TelemetryRecord {
+        flags: 0,
+        t_us: 4_250_000,
+        payload: TelemetryPayload::Marker(Marker {
+            kind: MarkerKind::ZoomMark,
+            metadata: meta,
+        }),
+    };
+    let bytes = encode_sample_log(std::slice::from_ref(&record));
+    let mut reader = TelemetryReader::open(Cursor::new(&bytes)).expect("open");
+    let decoded = reader.next_record().expect("read").expect("record");
+    assert_eq!(decoded, record);
+}

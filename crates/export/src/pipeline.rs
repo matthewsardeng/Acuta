@@ -1,4 +1,4 @@
-use crate::audio::{prepare_export_audio, MixedAudio, EXPORT_AUDIO_SAMPLE_RATE};
+use crate::audio::{prepare_export_audio_with_speed, MixedAudio, EXPORT_AUDIO_SAMPLE_RATE};
 #[cfg(target_os = "windows")]
 use crate::d3d_interop::{
     D3d11ToD3d12Nv12InputBridge, D3d12OutputProducer, D3d12ToD3d11OutputBridge,
@@ -27,11 +27,21 @@ use motion_core::{
     CameraZoomTarget, CursorBakeConfig, CursorMotionTracks, EasingCurve as MotionEasingCurve,
     ZoomEaseSpec,
 };
+use render::callout_text::{
+    full_overlay_hash, rasterize_full_overlay, CalloutTextPlacement, CaptionBurnInFrame,
+    CaptionBurnInStyle, ShortcutCapBadge,
+};
 use render::cursor_atlas::{select_cursor_bucket_px, VectorCursorKind};
 use render::{
-    compute_compositor_uniforms, is_camera_static_hold, parse_hex_color_linear, BackgroundKind,
-    BackgroundParams, CompositorParams, CursorOverlayParams, LinearGradientStop,
-    RippleOverlayParams, ShadowParams, UpscaleMode, DEFAULT_RCAS_SHARPNESS,
+    compute_compositor_uniforms, compute_cropped_source_rect, is_camera_static_hold,
+    parse_hex_color_linear, resolve_aspect_dimensions, AnnotationKind as RenderAnnotationKind,
+    AnnotationOverlayParams, AspectRatioPreset as RenderAspectRatioPreset, BackgroundKind,
+    BackgroundParams, ClickEffectStyle as RenderClickEffectStyle, CompositorParams,
+    CursorOverlayParams, DeviceFrameKind as RenderDeviceFrameKind, LinearGradientStop,
+    PaddingInsets, PrivacyMaskKind as RenderPrivacyMaskKind, PrivacyMaskOverlayParams,
+    RippleOverlayParams, ShadowParams, SourceCropNorm, UpscaleMode, WebcamOverlayParams,
+    WebcamShape as RenderWebcamShape, WebcamZoomBehavior as RenderWebcamZoomBehavior,
+    DEFAULT_RCAS_SHARPNESS, MAX_ANNOTATIONS, MAX_PRIVACY_MASKS,
 };
 use std::error::Error;
 use std::fmt;
@@ -41,9 +51,11 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Instant;
 use telemetry_format::{
-    read_recovering, ButtonAction, CursorRenderer, CursorShapeDef, EasingCurve, FrameBackground,
-    MarkerKind, ProjectFile, RecordingManifest, SystemCursorKind, TelemetryTimeline, ZoomSegment,
-    ZoomSegmentOrigin, ZoomTarget,
+    read_recovering, AnnotationKind, AspectRatioPreset, ButtonAction, CaptionPosition,
+    CaptionStyle, ClickEffectStyle, CursorRenderer, CursorShapeDef, DeviceFrameKind, EasingCurve,
+    FrameBackground, MarkerKind, MarkerValue, PrivacyMaskKind, ProjectFile, RecordingManifest,
+    ShortcutHudPosition, SystemCursorKind, TelemetryTimeline, WebcamShape, WebcamZoomBehavior,
+    ZoomSegment, ZoomSegmentOrigin, ZoomTarget,
 };
 
 #[derive(Debug, Clone)]
@@ -254,6 +266,36 @@ where
         .output_height
         .unwrap_or(req.project.export.resolution.height)
         .max(16);
+    let render_aspect = match req.project.frame.aspect_ratio {
+        AspectRatioPreset::Ratio16x9 => RenderAspectRatioPreset::Ratio16x9,
+        AspectRatioPreset::Ratio9x16 => RenderAspectRatioPreset::Ratio9x16,
+        AspectRatioPreset::Ratio1x1 => RenderAspectRatioPreset::Ratio1x1,
+        AspectRatioPreset::Ratio4x5 => RenderAspectRatioPreset::Ratio4x5,
+        AspectRatioPreset::Ratio4x3 => RenderAspectRatioPreset::Ratio4x3,
+        AspectRatioPreset::Auto | AspectRatioPreset::Unknown => RenderAspectRatioPreset::Auto,
+    };
+    if req.output_width.is_none() && req.output_height.is_none() {
+        (out_w, out_h) = resolve_aspect_dimensions(render_aspect, out_w, out_h);
+    }
+    let render_crop = SourceCropNorm {
+        left: req.project.frame.crop.left as f32,
+        top: req.project.frame.crop.top as f32,
+        right: req.project.frame.crop.right as f32,
+        bottom: req.project.frame.crop.bottom as f32,
+    };
+    let render_padding_sides = req.project.frame.padding_sides.map(|p| PaddingInsets {
+        top: p.top as f32,
+        right: p.right as f32,
+        bottom: p.bottom as f32,
+        left: p.left as f32,
+    });
+    let render_device_frame = match req.project.frame.device_frame {
+        DeviceFrameKind::WindowDark => RenderDeviceFrameKind::WindowDark,
+        DeviceFrameKind::WindowLight => RenderDeviceFrameKind::WindowLight,
+        DeviceFrameKind::Browser => RenderDeviceFrameKind::Browser,
+        DeviceFrameKind::Phone => RenderDeviceFrameKind::Phone,
+        DeviceFrameKind::None | DeviceFrameKind::Unknown => RenderDeviceFrameKind::None,
+    };
     if req.preset == ExportPresetId::Gif {
         let max_w = req
             .gif_max_width
@@ -283,16 +325,69 @@ where
         .filter(|v| v.width >= 16 && v.height >= 16)
         .map(|v| (v.width, v.height));
 
+    let has_text_callouts = req
+        .project
+        .annotations
+        .iter()
+        .any(|a| a.kind == AnnotationKind::Callout && !a.text.trim().is_empty());
+    let has_captions = req.project.captions.enabled
+        && req
+            .project
+            .captions
+            .segments
+            .iter()
+            .any(|s| !s.text.trim().is_empty());
+    let has_overlay_tex = has_text_callouts || req.project.shortcut_hud.enabled || has_captions;
+
+    let webcam_path = if req.project.webcam.enabled {
+        req.project
+            .webcam
+            .video_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                manifest
+                    .webcam
+                    .as_ref()
+                    .map(|wc| req.recording_dir.join(&wc.file))
+                    .filter(|p| p.is_file())
+            })
+    } else {
+        None
+    };
+    let mut webcam_decoder = webcam_path
+        .as_deref()
+        .and_then(|p| FfmpegVideoDecoder::open(p).ok())
+        .filter(|d| d.width() >= 16 && d.height() >= 16);
+    let webcam_dims_opt = webcam_decoder.as_ref().map(|d| (d.width(), d.height()));
+
     let (mut renderer, decoder, src_w, src_h) = if let Some((mw, mh)) = manifest_dims {
-        let mut r = NativeExportRenderer::new(mw, mh, out_w, out_h, bg_image_path.as_deref())
-            .map_err(ExportError::Render)?;
+        let mut r = NativeExportRenderer::new_with_overlays(
+            mw,
+            mh,
+            out_w,
+            out_h,
+            bg_image_path.as_deref(),
+            has_overlay_tex,
+            webcam_dims_opt,
+        )
+        .map_err(ExportError::Render)?;
         let dec = FfmpegVideoDecoder::open_with_adapter(&video_path, r.adapter_luid())
             .map_err(|e| ExportError::Decode(e.to_string()))?;
         let dw = dec.width().max(mw);
         let dh = dec.height().max(mh);
         if dw != mw || dh != mh {
-            r = NativeExportRenderer::new(dw, dh, out_w, out_h, bg_image_path.as_deref())
-                .map_err(ExportError::Render)?;
+            r = NativeExportRenderer::new_with_overlays(
+                dw,
+                dh,
+                out_w,
+                out_h,
+                bg_image_path.as_deref(),
+                has_overlay_tex,
+                webcam_dims_opt,
+            )
+            .map_err(ExportError::Render)?;
         }
         (r, dec, dw, dh)
     } else {
@@ -305,8 +400,16 @@ where
                 "source video reported 0x0 dimensions".to_string(),
             ));
         }
-        let r = NativeExportRenderer::new(dw, dh, out_w, out_h, bg_image_path.as_deref())
-            .map_err(ExportError::Render)?;
+        let r = NativeExportRenderer::new_with_overlays(
+            dw,
+            dh,
+            out_w,
+            out_h,
+            bg_image_path.as_deref(),
+            has_overlay_tex,
+            webcam_dims_opt,
+        )
+        .map_err(ExportError::Render)?;
         (r, dec, dw, dh)
     };
     let used_d3d11va_decode = decoder.using_d3d11va();
@@ -347,12 +450,22 @@ where
 
     let schedule = match gif_fps {
         Some(gfps) => OutputSchedule::Gif(
-            GifFrameSchedule::from_edits(&req.project.edits, fallback_duration_us, gfps)
-                .map_err(ExportError::Schedule)?,
+            GifFrameSchedule::from_edits_and_speed(
+                &req.project.edits,
+                &req.project.speed_segments,
+                fallback_duration_us,
+                gfps,
+            )
+            .map_err(ExportError::Schedule)?,
         ),
         None => OutputSchedule::Video(
-            CfrExportSchedule::from_edits(&req.project.edits, fallback_duration_us, fps)
-                .map_err(ExportError::Schedule)?,
+            CfrExportSchedule::from_edits_and_speed(
+                &req.project.edits,
+                &req.project.speed_segments,
+                fallback_duration_us,
+                fps,
+            )
+            .map_err(ExportError::Schedule)?,
         ),
     };
     let max_src_us = schedule
@@ -369,11 +482,11 @@ where
             let total_audio_frames = ((u128::from(cfr_sched.total_frames)
                 * u128::from(EXPORT_AUDIO_SAMPLE_RATE))
                 / u128::from(fps)) as usize;
-            prepare_export_audio(
+            prepare_export_audio_with_speed(
                 &req.recording_dir,
                 &manifest,
                 &req.project.audio,
-                &cfr_sched.spans,
+                &cfr_sched.timed_spans,
                 total_audio_frames,
             )?
         }
@@ -685,6 +798,59 @@ where
 
     let total_frames = schedule.total_frames();
     let mut selector = SourceFrameSelector::<DecodedFrameItem>::new();
+    let mut webcam_selector = SourceFrameSelector::<crate::decoder::DecodedSourceFrame>::new();
+    let webcam_enabled = webcam_dims_opt.is_some() && req.project.webcam.enabled;
+    let webcam_params = WebcamOverlayParams {
+        enabled: webcam_enabled,
+        shape: match req.project.webcam.shape {
+            WebcamShape::Circle | WebcamShape::Unknown => RenderWebcamShape::Circle,
+            WebcamShape::RoundedRect => RenderWebcamShape::RoundedRect,
+            WebcamShape::Square => RenderWebcamShape::Square,
+        },
+        pos_x: req.project.webcam.pos_x as f32,
+        pos_y: req.project.webcam.pos_y as f32,
+        size_ratio: req.project.webcam.size_ratio as f32,
+        corner_radius_px: req.project.webcam.corner_radius_px as f32,
+        mirror_x: req.project.webcam.mirror_x,
+        crop_zoom: req.project.webcam.crop_zoom as f32,
+        border_width_px: req.project.webcam.border_width_px as f32,
+        border_color_linear: parse_hex_color_linear(&req.project.webcam.border_color),
+        shadow_opacity: req.project.webcam.shadow_opacity as f32,
+        zoom_behavior: match req.project.webcam.zoom_behavior {
+            WebcamZoomBehavior::Keep => RenderWebcamZoomBehavior::Keep,
+            WebcamZoomBehavior::Shrink | WebcamZoomBehavior::Unknown => {
+                RenderWebcamZoomBehavior::Shrink
+            }
+            WebcamZoomBehavior::Dodge => RenderWebcamZoomBehavior::Dodge,
+        },
+        shrink_scale: req.project.webcam.shrink_scale as f32,
+    };
+    let mut shortcut_timeline: Vec<(u64, u64, String)> = Vec::new();
+    if req.project.shortcut_hud.enabled {
+        for ev in &req.project.shortcut_hud.events {
+            if !ev.label.trim().is_empty() {
+                let dur = u64::from(ev.duration_ms.max(200)) * 1_000;
+                shortcut_timeline.push((ev.t_us, ev.t_us.saturating_add(dur), ev.label.clone()));
+            }
+        }
+        if let Some(ref tl) = baked.timeline {
+            let hold_us = u64::from(req.project.shortcut_hud.hold_ms.max(200)) * 1_000;
+            for m in &tl.markers {
+                if m.marker.kind == MarkerKind::ShortcutCap {
+                    if let Some(MarkerValue::Text(ref label)) = m.marker.metadata.get("label") {
+                        if !label.trim().is_empty() {
+                            shortcut_timeline.push((
+                                m.t_us,
+                                m.t_us.saturating_add(hold_us),
+                                label.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        shortcut_timeline.sort_by_key(|item| item.0);
+    }
     let mut decode_err: Option<String> = None;
     let mut frames_rendered = 0u64;
     let mut frames_sent_to_encode = 0u64;
@@ -778,16 +944,184 @@ where
         .map_err(ExportError::Render)?;
 
         let ripple_overlay = if req.project.cursor.ripple.enabled && sample.ripple_alpha > 0.001 {
+            let style = match req.project.cursor.ripple.style {
+                ClickEffectStyle::DoubleRing => RenderClickEffectStyle::DoubleRing,
+                ClickEffectStyle::Spotlight => RenderClickEffectStyle::Spotlight,
+                ClickEffectStyle::Burst => RenderClickEffectStyle::Burst,
+                ClickEffectStyle::Ripple | ClickEffectStyle::Unknown => {
+                    RenderClickEffectStyle::Ripple
+                }
+            };
             RippleOverlayParams {
                 src_x: sample.ripple_x,
                 src_y: sample.ripple_y,
                 radius_src_px: (req.project.cursor.ripple.radius as f32) * sample.ripple_progress,
                 alpha: sample.ripple_alpha,
+                style,
+                color_linear: parse_hex_color_linear(&req.project.cursor.ripple.color),
+                progress: sample.ripple_progress,
             }
         } else {
             RippleOverlayParams::default()
         };
 
+        let mut privacy_masks = [PrivacyMaskOverlayParams::default(); MAX_PRIVACY_MASKS];
+        let mut privacy_mask_count = 0u8;
+        for m in req
+            .project
+            .privacy_masks
+            .iter()
+            .filter(|m| m.start_us <= src_t_us && src_t_us <= m.end_us && m.end_us > m.start_us)
+            .take(MAX_PRIVACY_MASKS)
+        {
+            let kind = match m.kind {
+                PrivacyMaskKind::Pixelate | PrivacyMaskKind::Unknown => {
+                    RenderPrivacyMaskKind::Pixelate
+                }
+                PrivacyMaskKind::Blur => RenderPrivacyMaskKind::Blur,
+                PrivacyMaskKind::Solid => RenderPrivacyMaskKind::Solid,
+            };
+            privacy_masks[usize::from(privacy_mask_count)] = PrivacyMaskOverlayParams {
+                kind,
+                norm_rect: [m.x as f32, m.y as f32, m.width as f32, m.height as f32],
+                strength_px: m.strength as f32,
+                corner_radius_px: m.corner_radius_px as f32,
+                color_linear: parse_hex_color_linear(&m.color),
+            };
+            privacy_mask_count += 1;
+        }
+
+        let mut annotations = [AnnotationOverlayParams::default(); MAX_ANNOTATIONS];
+        let mut active_callouts = Vec::new();
+        let mut annotation_count = 0u8;
+        for a in req
+            .project
+            .annotations
+            .iter()
+            .filter(|a| a.start_us <= src_t_us && src_t_us <= a.end_us && a.end_us > a.start_us)
+            .take(MAX_ANNOTATIONS)
+        {
+            let kind = match a.kind {
+                AnnotationKind::Arrow | AnnotationKind::Unknown => RenderAnnotationKind::Arrow,
+                AnnotationKind::Box => RenderAnnotationKind::Box,
+                AnnotationKind::Callout => RenderAnnotationKind::Callout,
+            };
+            annotations[usize::from(annotation_count)] = AnnotationOverlayParams {
+                kind,
+                norm_p0: [a.x as f32, a.y as f32],
+                norm_p1: [a.x2 as f32, a.y2 as f32],
+                stroke_width_px: a.stroke_width_px as f32,
+                color_linear: parse_hex_color_linear(&a.color),
+                opacity: 1.0,
+            };
+            if a.kind == AnnotationKind::Callout && !a.text.trim().is_empty() {
+                active_callouts.push(a);
+            }
+            annotation_count += 1;
+        }
+
+        let active_badges: Vec<ShortcutCapBadge> = if req.project.shortcut_hud.enabled {
+            let (bx, by) = match req.project.shortcut_hud.position {
+                ShortcutHudPosition::BottomLeft => (out_w as f32 * 0.16, out_h as f32 * 0.90),
+                ShortcutHudPosition::BottomRight => (out_w as f32 * 0.84, out_h as f32 * 0.90),
+                ShortcutHudPosition::TopCenter => (out_w as f32 * 0.50, out_h as f32 * 0.10),
+                ShortcutHudPosition::BottomCenter | ShortcutHudPosition::Unknown => {
+                    (out_w as f32 * 0.50, out_h as f32 * 0.90)
+                }
+            };
+            shortcut_timeline
+                .iter()
+                .filter(|(s, e, _)| *s <= src_t_us && src_t_us <= *e)
+                .rev()
+                .take(1)
+                .map(|(s, e, label)| {
+                    let fade_in = ((src_t_us - s) as f32 / 120_000.0).clamp(0.0, 1.0);
+                    let fade_out = ((e - src_t_us) as f32 / 180_000.0).clamp(0.0, 1.0);
+                    ShortcutCapBadge {
+                        label: label.clone(),
+                        x: bx,
+                        y: by,
+                        font_size_px: req.project.shortcut_hud.font_size_px as f32,
+                        opacity: fade_in.min(fade_out),
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        if webcam_enabled {
+            if let Some(ref mut wc_dec) = webcam_decoder {
+                let target_wc_us = (src_t_us as i64)
+                    .saturating_add(req.project.webcam.start_offset_ms.saturating_mul(1_000))
+                    .max(0) as u64;
+                if let Ok(Some((wc_frame, changed))) = webcam_selector
+                    .select_for(target_wc_us, || {
+                        wc_dec.next_frame().map_err(|e| e.to_string())
+                    })
+                {
+                    if changed {
+                        let rgba = crate::metrics::decoded_source_frame_to_rgba(wc_frame);
+                        let _ = renderer.upload_webcam_rgba(&rgba);
+                    }
+                }
+            }
+        }
+
+        let active_caption: Option<CaptionBurnInFrame> = if req.project.captions.enabled {
+            req.project
+                .captions
+                .segments
+                .iter()
+                .find(|s| {
+                    s.start_us <= src_t_us && src_t_us <= s.end_us && !s.text.trim().is_empty()
+                })
+                .map(|seg| {
+                    let (words, active_word_index) = if !seg.words.is_empty() {
+                        let words: Vec<String> = seg.words.iter().map(|w| w.text.clone()).collect();
+                        let active_idx = seg
+                            .words
+                            .iter()
+                            .position(|w| w.start_us <= src_t_us && src_t_us <= w.end_us);
+                        (words, active_idx)
+                    } else {
+                        let words: Vec<String> = seg
+                            .text
+                            .split_whitespace()
+                            .map(ToString::to_string)
+                            .collect();
+                        (words, None)
+                    };
+                    let y = match req.project.captions.position {
+                        CaptionPosition::Top => out_h as f32 * 0.12,
+                        CaptionPosition::Center => out_h as f32 * 0.50,
+                        CaptionPosition::Bottom | CaptionPosition::Unknown => out_h as f32 * 0.84,
+                    };
+                    let style = match req.project.captions.style {
+                        CaptionStyle::Minimal => CaptionBurnInStyle::Minimal,
+                        CaptionStyle::HighlightWord | CaptionStyle::Unknown => {
+                            CaptionBurnInStyle::HighlightWord
+                        }
+                        CaptionStyle::Boxed => CaptionBurnInStyle::Boxed,
+                    };
+                    CaptionBurnInFrame {
+                        words,
+                        active_word_index,
+                        x: out_w as f32 * 0.50,
+                        y,
+                        max_width: out_w as f32 * 0.80,
+                        font_size_px: (req.project.captions.font_size_px as f32
+                            * (out_h as f32 / 720.0))
+                            .clamp(14.0, 54.0),
+                        style,
+                    }
+                })
+        } else {
+            None
+        };
+
+        let overlay_active =
+            !active_callouts.is_empty() || !active_badges.is_empty() || active_caption.is_some();
         let uniforms = compute_compositor_uniforms(CompositorParams {
             src_width: src_w,
             src_height: src_h,
@@ -797,16 +1131,76 @@ where
             center_norm_x: cam_cx_norm,
             center_norm_y: cam_cy_norm,
             padding_px: req.project.frame.padding_px as f32,
+            padding_sides: render_padding_sides,
+            crop: render_crop,
+            device_frame: render_device_frame,
             corner_radius_px: req.project.frame.corner_radius_px as f32,
             shadow: shadow_params,
             background: bg_params,
             cursor: cursor_overlay,
             ripple: ripple_overlay,
+            privacy_masks,
+            privacy_mask_count,
+            annotations,
+            annotation_count,
+            has_callout_overlay_tex: has_overlay_tex && overlay_active,
+            webcam: webcam_params,
             is_static,
             max_mip: renderer.max_mip(),
             upscale_mode: req.upscale_mode,
             rcas_sharpness: req.rcas_sharpness,
         });
+
+        if has_overlay_tex {
+            let (_, _, eff_w, eff_h) = compute_cropped_source_rect(src_w, src_h, render_crop);
+            let font_scale = 0.5
+                * (uniforms.content_rect[2] / eff_w.max(1.0)
+                    + uniforms.content_rect[3] / eff_h.max(1.0));
+            let placements: Vec<CalloutTextPlacement> = active_callouts
+                .iter()
+                .map(|a| {
+                    let (p0x, p0y) = uniforms
+                        .map_source_to_output(a.x as f32 * src_w as f32, a.y as f32 * src_h as f32);
+                    let (p1x, p1y) = uniforms.map_source_to_output(
+                        a.x2 as f32 * src_w as f32,
+                        a.y2 as f32 * src_h as f32,
+                    );
+                    let x = p0x.min(p1x);
+                    let y = p0y.min(p1y);
+                    CalloutTextPlacement {
+                        x,
+                        y,
+                        width: (p1x - p0x).abs(),
+                        height: (p1y - p0y).abs(),
+                        font_size_px: (a.font_size_px as f32 * font_scale).clamp(11.0, 54.0),
+                        color_hex: a.color.clone(),
+                        text: a.text.clone(),
+                    }
+                })
+                .collect();
+            let overlay_hash = full_overlay_hash(
+                out_w,
+                out_h,
+                uniforms.content_rect,
+                &placements,
+                &active_badges,
+                active_caption.as_ref(),
+            );
+            if overlay_hash != renderer.last_overlay_hash() {
+                let rgba = rasterize_full_overlay(
+                    out_w,
+                    out_h,
+                    uniforms.content_rect,
+                    &placements,
+                    &active_badges,
+                    active_caption.as_ref(),
+                )
+                .map_err(ExportError::Render)?;
+                renderer
+                    .update_callout_overlay(overlay_hash, &rgba)
+                    .map_err(ExportError::Render)?;
+            }
+        }
 
         #[cfg(target_os = "windows")]
         let submit_shared = output_producer.is_some();
@@ -1025,10 +1419,13 @@ fn bake_export_motion(
         idle_after_ms: project.cursor.idle_hide.after_ms,
         idle_fade_ms: project.cursor.idle_hide.fade_ms,
         cursor_scale: project.cursor.size as f32,
-        click_scale_dip: 0.12,
+        click_scale_dip: project.cursor.click_bounce_strength.clamp(0.0, 0.5) as f32,
         ripple_enabled: project.cursor.ripple.enabled,
         ripple_duration_ms: project.cursor.ripple.duration_ms,
         ripple_opacity: project.cursor.ripple.opacity as f32,
+        sway_strength: project.cursor.sway_strength.clamp(0.0, 1.0) as f32,
+        loop_cursor: project.cursor.loop_cursor,
+        loop_blend_ms: 450,
     };
 
     let mut tracks = bake_cursor_motion(
@@ -1184,11 +1581,26 @@ fn resolve_cursor_for_frame(
         return Ok((CursorOverlayParams::default(), None, None));
     }
 
-    let fit_scale = (out_w as f32 / src_w.max(1) as f32).min(out_h as f32 / src_h.max(1) as f32);
+    let (_, _, eff_w, eff_h) = compute_cropped_source_rect(
+        src_w,
+        src_h,
+        SourceCropNorm {
+            left: project.frame.crop.left as f32,
+            top: project.frame.crop.top as f32,
+            right: project.frame.crop.right as f32,
+            bottom: project.frame.crop.bottom as f32,
+        },
+    );
+    let fit_scale = (out_w as f32 / eff_w.max(1.0)).min(out_h as f32 / eff_h.max(1.0));
+    let zoom_factor = if project.cursor.keep_size_constant_on_zoom {
+        1.0
+    } else {
+        cam_zoom.max(1.0)
+    };
     let effective_px = render::cursor_atlas::VECTOR_CURSOR_VIEWBOX_PX
         * sample.cursor_scale.max(0.1)
         * fit_scale
-        * cam_zoom.max(1.0);
+        * zoom_factor;
 
     if project.cursor.renderer == CursorRenderer::Bitmap {
         if let Some(def) = shape_def {
@@ -1212,6 +1624,11 @@ fn resolve_cursor_for_frame(
                             hotspot_norm_y: choice.hotspot_norm_y,
                             uv_rect: choice.uv_rect,
                             is_premultiplied: choice.is_premultiplied,
+                            keep_size_constant_on_zoom: project.cursor.keep_size_constant_on_zoom,
+                            sway_rad: sample.cursor_sway_rad,
+                            vel_src_x: sample.cursor_vel_x,
+                            vel_src_y: sample.cursor_vel_y,
+                            motion_blur_strength: project.cursor.motion_blur_strength as f32,
                         },
                         None,
                         Some(png_file.clone()),
@@ -1239,6 +1656,11 @@ fn resolve_cursor_for_frame(
             hotspot_norm_y: choice.hotspot_norm_y,
             uv_rect: choice.uv_rect,
             is_premultiplied: choice.is_premultiplied,
+            keep_size_constant_on_zoom: project.cursor.keep_size_constant_on_zoom,
+            sway_rad: sample.cursor_sway_rad,
+            vel_src_x: sample.cursor_vel_x,
+            vel_src_y: sample.cursor_vel_y,
+            motion_blur_strength: project.cursor.motion_blur_strength as f32,
         },
         Some(bucket_px),
         None,

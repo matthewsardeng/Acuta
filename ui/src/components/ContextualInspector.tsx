@@ -1,11 +1,29 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import {
+  DEFAULT_CAPTION_SETTINGS,
+  createDefaultCaptionSegment,
+} from "../captionModel";
+import {
+  addCaptionSegmentCommand,
+  addShortcutCapCommand,
+  removeAnnotationCommand,
+  removeCaptionSegmentCommand,
+  removePrivacyMaskCommand,
+  removeShortcutCapCommand,
+  removeSpeedSegmentCommand,
   removeZoomSegmentCommand,
   resolveInspectorPanel,
+  updateAnnotationCommand,
   updateAudioCommand,
+  updateCaptionSegmentCommand,
+  updateCaptionsCommand,
   updateCursorCommand,
   updateEditsCommand,
   updateFrameCommand,
+  updatePrivacyMaskCommand,
+  updateShortcutHudCommand,
+  updateSpeedSegmentCommand,
+  updateWebcamCommand,
   updateZoomSegmentCommand,
 } from "../editorModel";
 import type {
@@ -13,14 +31,35 @@ import type {
   EditorSelection,
   InspectorPanelKind,
 } from "../editorModel";
+import {
+  ASPECT_RATIO_PRESETS,
+  DEVICE_FRAME_OPTIONS,
+  STUDIO_WALLPAPER_PRESETS,
+  wallpaperPresetToBackground,
+} from "../framingPresets";
 import type {
+  AnnotationItem,
   AutoZoomSettings,
+  CaptionModelsResponse,
+  CaptionSegment,
+  ClickEffectStyle,
+  DeviceFrameKind,
   EasingCurve,
   FrameBackground,
+  OfflineTranscriptionResult,
+  PaddingSides,
+  PrivacyMask,
   ProjectFile,
+  SilenceRange,
+  SourceCrop,
+  SpeedSegment,
   ZoomSegment,
 } from "../ipc";
-import { smoothnessToSpring, springToSmoothness } from "../motionCoreWasm";
+import {
+  CURSOR_MOTION_PRESETS,
+  smoothnessToSpring,
+  springToSmoothness,
+} from "../motionCoreWasm";
 import type { BakedMotionTracks } from "../motionCoreWasm";
 import {
   computeDeletedRanges,
@@ -28,8 +67,33 @@ import {
   trimEndEdit,
   trimStartEdit,
 } from "../timelineModel";
-import { exceedsLosslessZoom, formatLosslessZoom } from "../zoom";
+import {
+  computeCroppedLosslessZoomLimit,
+  computeCroppedSourceRect,
+  exceedsLosslessZoom,
+  formatLosslessZoom,
+} from "../zoom";
+import {
+  DEFAULT_SHORTCUT_HUD_SETTINGS,
+  DEFAULT_WEBCAM_SETTINGS,
+  createDefaultShortcutCap,
+} from "../webcamShortcutModel";
 import { MicIcon, SpeakerIcon, TrimIcon, ZoomInIcon } from "./icons/Icons";
+import { AnnotationInspectorSection } from "./inspector/AnnotationInspectorSection";
+import { CaptionsInspectorSection } from "./inspector/CaptionsInspectorSection";
+import { PrivacyMaskInspectorSection } from "./inspector/PrivacyMaskInspectorSection";
+import { ShortcutHudInspectorSection } from "./inspector/ShortcutHudInspectorSection";
+import { SilenceTrimSection } from "./inspector/SilenceTrimSection";
+import { SpeedInspectorSection } from "./inspector/SpeedInspectorSection";
+import { WebcamInspectorSection } from "./inspector/WebcamInspectorSection";
+
+const CLICK_EFFECT_SWATCHES = [
+  "#FFFFFF",
+  "#111214",
+  "#D92626",
+  "#2563EB",
+  "#059669",
+] as const;
 
 export { resolveInspectorPanel, type InspectorPanelKind };
 
@@ -68,14 +132,73 @@ export interface ContextualInspectorProps {
     mergeKey?: string,
   ) => void;
   onSelect: (sel: EditorSelection) => void;
+  cropEditMode?: boolean;
+  onToggleCropEditMode?: () => void;
+  onUseDesktopWallpaper?: () => void;
+  wallpaperNotice?: string | null;
+  onDetectSilences?: (options: {
+    thresholdDb: number;
+    minSilenceMs: number;
+    paddingMs: number;
+  }) => Promise<Array<SilenceRange>>;
+  onCutSilences?: (ranges: ReadonlyArray<SilenceRange>) => void;
+  hasWebcamVideo?: boolean;
+  onAttachWebcamFile?: (file: File) => void;
+  onClearWebcamVideo?: () => void;
+  onSeek?: (timeUs: number) => void;
+  currentTimeUs?: number;
+  captionModels?: CaptionModelsResponse | null;
+  captionBusyAction?: string | null;
+  captionStatusNote?: string | null;
+  onDownloadCaptionModel?: (modelId: string) => Promise<void>;
+  onTranscribeCaptions?: (
+    modelId: string,
+  ) => Promise<OfflineTranscriptionResult | null>;
+  onExportCaptions?: (format: "srt" | "vtt") => Promise<void>;
+  onRefreshCaptionModels?: () => Promise<void>;
+  onCutCaptionPhrase?: (seg: CaptionSegment) => void;
 }
 
 export function ContextualInspector(props: ContextualInspectorProps) {
   const [showAdvancedSpring, setShowAdvancedSpring] = createSignal(false);
+  const [showPerSidePadding, setShowPerSidePadding] = createSignal(false);
 
   const activePanel = createMemo<InspectorPanelKind>(() =>
-    resolveInspectorPanel(props.selection, props.project?.zoom.segments ?? []),
+    resolveInspectorPanel(
+      props.selection,
+      props.project?.zoom.segments ?? [],
+      props.project?.speed_segments ?? [],
+      props.project?.privacy_masks ?? [],
+      props.project?.annotations ?? [],
+    ),
   );
+
+  const selectedSpeedSegment = createMemo<SpeedSegment | null>(() => {
+    const sel = props.selection;
+    const p = props.project;
+    if (sel.kind !== "speed_segment" || !p) {
+      return null;
+    }
+    return (p.speed_segments ?? []).find((s) => s.id === sel.id) ?? null;
+  });
+
+  const selectedPrivacyMask = createMemo<PrivacyMask | null>(() => {
+    const sel = props.selection;
+    const p = props.project;
+    if (sel.kind !== "privacy_mask" || !p) {
+      return null;
+    }
+    return (p.privacy_masks ?? []).find((m) => m.id === sel.id) ?? null;
+  });
+
+  const selectedAnnotation = createMemo<AnnotationItem | null>(() => {
+    const sel = props.selection;
+    const p = props.project;
+    if (sel.kind !== "annotation" || !p) {
+      return null;
+    }
+    return (p.annotations ?? []).find((a) => a.id === sel.id) ?? null;
+  });
 
   const selectedZoomSegment = createMemo<ZoomSegment | null>(() => {
     const sel = props.selection;
@@ -268,6 +391,24 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                         }
                       />
                       <span>Trigger on text caret</span>
+                    </label>
+                    <label class="inspector-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={p().zoom.auto.triggers.zoom_mark !== false}
+                        onChange={(e) =>
+                          props.onApplyAutoZoom(
+                            {
+                              triggers: {
+                                ...p().zoom.auto.triggers,
+                                zoom_mark: e.currentTarget.checked,
+                              },
+                            },
+                            "Auto-zoom mark trigger",
+                          )
+                        }
+                      />
+                      <span>Trigger on zoom marks (Ctrl+Alt+Z)</span>
                     </label>
                     <label class="inspector-field">
                       <span class="tabular-nums">
@@ -879,6 +1020,48 @@ export function ContextualInspector(props: ContextualInspectorProps) {
             <Match when={activePanel() === "cursor"}>
               <div class="inspector-section" data-panel="cursor">
                 <h2 class="inspector-section__title">Cursor</h2>
+                <fieldset
+                  class="settings-segment"
+                  aria-label="Cursor motion preset"
+                >
+                  <For each={CURSOR_MOTION_PRESETS}>
+                    {(preset) => {
+                      const active = () =>
+                        Math.round(p().cursor.spring.stiffness) ===
+                          preset.stiffness &&
+                        Math.abs(
+                          (p().cursor.sway_strength ?? 0) - preset.swayStrength,
+                        ) < 0.02;
+                      return (
+                        <button
+                          type="button"
+                          class="settings-segment__btn"
+                          aria-pressed={active()}
+                          onClick={() =>
+                            props.onDispatch(
+                              updateCursorCommand(
+                                {
+                                  spring: {
+                                    stiffness: preset.stiffness,
+                                    damping: preset.damping,
+                                  },
+                                  sway_strength: preset.swayStrength,
+                                  click_bounce_strength:
+                                    preset.clickBounceStrength,
+                                  motion_blur_strength:
+                                    preset.motionBlurStrength,
+                                },
+                                `Cursor preset: ${preset.label}`,
+                              ),
+                            )
+                          }
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    }}
+                  </For>
+                </fieldset>
                 <label class="inspector-field">
                   <span>Renderer</span>
                   <select
@@ -944,6 +1127,112 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                         ),
                       );
                     }}
+                  />
+                </label>
+                <label class="inspector-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={p().cursor.keep_size_constant_on_zoom !== false}
+                    onChange={(e) =>
+                      props.onDispatch(
+                        updateCursorCommand(
+                          {
+                            keep_size_constant_on_zoom: e.currentTarget.checked,
+                          },
+                          "Constant cursor size on zoom",
+                        ),
+                      )
+                    }
+                  />
+                  <span>Keep size constant on zoom</span>
+                </label>
+                <label class="inspector-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(p().cursor.loop_cursor)}
+                    onChange={(e) =>
+                      props.onDispatch(
+                        updateCursorCommand(
+                          { loop_cursor: e.currentTarget.checked },
+                          "Loop cursor return",
+                        ),
+                      )
+                    }
+                  />
+                  <span>Loop cursor for GIF / loop</span>
+                </label>
+                <label class="inspector-field">
+                  <span class="tabular-nums">
+                    Sway ({Math.round((p().cursor.sway_strength ?? 0) * 100)}%)
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={p().cursor.sway_strength ?? 0}
+                    onInput={(e) =>
+                      props.onDispatch(
+                        updateCursorCommand(
+                          { sway_strength: Number(e.currentTarget.value) },
+                          "Cursor sway",
+                          "cursor.sway",
+                        ),
+                      )
+                    }
+                  />
+                </label>
+                <label class="inspector-field">
+                  <span class="tabular-nums">
+                    Click bounce (
+                    {Math.round(
+                      (p().cursor.click_bounce_strength ?? 0.12) * 100,
+                    )}
+                    %)
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.5}
+                    step={0.02}
+                    value={p().cursor.click_bounce_strength ?? 0.12}
+                    onInput={(e) =>
+                      props.onDispatch(
+                        updateCursorCommand(
+                          {
+                            click_bounce_strength: Number(
+                              e.currentTarget.value,
+                            ),
+                          },
+                          "Click bounce",
+                          "cursor.click_bounce",
+                        ),
+                      )
+                    }
+                  />
+                </label>
+                <label class="inspector-field">
+                  <span class="tabular-nums">
+                    Motion blur (
+                    {Math.round((p().cursor.motion_blur_strength ?? 0) * 100)}%)
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={p().cursor.motion_blur_strength ?? 0}
+                    onInput={(e) =>
+                      props.onDispatch(
+                        updateCursorCommand(
+                          {
+                            motion_blur_strength: Number(e.currentTarget.value),
+                          },
+                          "Cursor motion blur",
+                          "cursor.motion_blur",
+                        ),
+                      )
+                    }
                   />
                 </label>
                 <button
@@ -1117,9 +1406,88 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                           )
                         }
                       />
-                      <span>Show click ripple</span>
+                      <span>Show click effect</span>
                     </label>
                     <Show when={p().cursor.ripple.enabled}>
+                      <label class="inspector-field">
+                        <span>Style</span>
+                        <select
+                          value={p().cursor.ripple.style ?? "ripple"}
+                          onChange={(e) =>
+                            props.onDispatch(
+                              updateCursorCommand(
+                                {
+                                  ripple: {
+                                    ...p().cursor.ripple,
+                                    style: e.currentTarget
+                                      .value as ClickEffectStyle,
+                                  },
+                                },
+                                "Click effect style",
+                              ),
+                            )
+                          }
+                        >
+                          <option value="ripple">Ripple</option>
+                          <option value="double_ring">Double Ring</option>
+                          <option value="spotlight">Spotlight</option>
+                          <option value="burst">Burst</option>
+                        </select>
+                      </label>
+                      <div
+                        class="inspector-swatches"
+                        role="group"
+                        aria-label="Click effect color"
+                      >
+                        <For each={CLICK_EFFECT_SWATCHES}>
+                          {(hex) => (
+                            <button
+                              type="button"
+                              class="inspector-swatch"
+                              aria-label={`Click effect color ${hex}`}
+                              aria-pressed={
+                                (
+                                  p().cursor.ripple.color ?? "#FFFFFF"
+                                ).toUpperCase() === hex.toUpperCase()
+                              }
+                              style={{ background: hex }}
+                              onClick={() =>
+                                props.onDispatch(
+                                  updateCursorCommand(
+                                    {
+                                      ripple: {
+                                        ...p().cursor.ripple,
+                                        color: hex,
+                                      },
+                                    },
+                                    "Click effect color",
+                                  ),
+                                )
+                              }
+                            />
+                          )}
+                        </For>
+                        <input
+                          type="color"
+                          class="inspector-swatch-picker"
+                          aria-label="Custom click effect color"
+                          value={p().cursor.ripple.color ?? "#FFFFFF"}
+                          onInput={(e) =>
+                            props.onDispatch(
+                              updateCursorCommand(
+                                {
+                                  ripple: {
+                                    ...p().cursor.ripple,
+                                    color: e.currentTarget.value,
+                                  },
+                                },
+                                "Click effect color",
+                                "cursor.ripple.color",
+                              ),
+                            )
+                          }
+                        />
+                      </div>
                       <div class="inspector-field-grid">
                         <label class="inspector-field">
                           <span>Radius (px)</span>
@@ -1213,6 +1581,108 @@ export function ContextualInspector(props: ContextualInspectorProps) {
             <Match when={activePanel() === "frame"}>
               <div class="inspector-section" data-panel="frame">
                 <h2 class="inspector-section__title">Frame</h2>
+                <div class="inspector-field">
+                  <span>Aspect Ratio</span>
+                  <fieldset
+                    class="settings-segment settings-segment--wrap"
+                    aria-label="Output aspect ratio"
+                  >
+                    <For each={ASPECT_RATIO_PRESETS}>
+                      {(opt) => (
+                        <button
+                          type="button"
+                          class="settings-segment__btn tabular-nums"
+                          aria-pressed={
+                            (p().frame.aspect_ratio ?? "auto") === opt.id
+                          }
+                          onClick={() =>
+                            props.onDispatch(
+                              updateFrameCommand(
+                                {
+                                  aspect_ratio: opt.id,
+                                },
+                                `Aspect ratio: ${opt.label}`,
+                              ),
+                            )
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      )}
+                    </For>
+                  </fieldset>
+                </div>
+                <label class="inspector-field">
+                  <span>Device Frame</span>
+                  <select
+                    value={p().frame.device_frame ?? "none"}
+                    onChange={(e) =>
+                      props.onDispatch(
+                        updateFrameCommand(
+                          {
+                            device_frame: e.currentTarget
+                              .value as DeviceFrameKind,
+                          },
+                          "Device frame",
+                        ),
+                      )
+                    }
+                  >
+                    <For each={DEVICE_FRAME_OPTIONS}>
+                      {(opt) => <option value={opt.id}>{opt.label}</option>}
+                    </For>
+                  </select>
+                </label>
+                <div class="inspector-field">
+                  <span>Studio Wallpapers</span>
+                  <div
+                    class="wallpaper-grid"
+                    role="group"
+                    aria-label="Studio wallpaper presets"
+                  >
+                    <For each={STUDIO_WALLPAPER_PRESETS}>
+                      {(wp) => (
+                        <button
+                          type="button"
+                          class="wallpaper-swatch"
+                          title={wp.label}
+                          aria-label={wp.label}
+                          onClick={() =>
+                            props.onDispatch(
+                              updateFrameCommand(
+                                {
+                                  background: wallpaperPresetToBackground(wp),
+                                },
+                                `Wallpaper: ${wp.label}`,
+                              ),
+                            )
+                          }
+                        >
+                          <span
+                            class="wallpaper-swatch__half"
+                            style={{ background: wp.startColor }}
+                          />
+                          <span
+                            class="wallpaper-swatch__half"
+                            style={{ background: wp.endColor }}
+                          />
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                  <Show when={props.onUseDesktopWallpaper}>
+                    <button
+                      type="button"
+                      class="bar-chip"
+                      onClick={() => props.onUseDesktopWallpaper?.()}
+                    >
+                      Use Desktop Wallpaper
+                    </button>
+                  </Show>
+                  <Show when={props.wallpaperNotice}>
+                    {(note) => <p class="inspector-section__note">{note()}</p>}
+                  </Show>
+                </div>
                 <label class="inspector-field">
                   <span>Background</span>
                   <select
@@ -1405,7 +1875,10 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                     onInput={(e) =>
                       props.onDispatch(
                         updateFrameCommand(
-                          { padding_px: Number(e.currentTarget.value) },
+                          {
+                            padding_px: Number(e.currentTarget.value),
+                            padding_sides: null,
+                          },
                           "Frame padding",
                           "frame.padding",
                         ),
@@ -1413,6 +1886,259 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                     }
                   />
                 </label>
+                <button
+                  type="button"
+                  class="bar-chip"
+                  aria-expanded={showPerSidePadding()}
+                  onClick={() => {
+                    const next = !showPerSidePadding();
+                    setShowPerSidePadding(next);
+                    if (next && !p().frame.padding_sides) {
+                      const pad = p().frame.padding_px;
+                      props.onDispatch(
+                        updateFrameCommand(
+                          {
+                            padding_sides: {
+                              top: pad,
+                              right: pad,
+                              bottom: pad,
+                              left: pad,
+                            },
+                          },
+                          "Enable per-side padding",
+                        ),
+                      );
+                    }
+                  }}
+                >
+                  {showPerSidePadding()
+                    ? "Hide per-side padding"
+                    : "Per-side padding…"}
+                </button>
+                <Show when={showPerSidePadding()}>
+                  {(() => {
+                    const sides = (): PaddingSides =>
+                      p().frame.padding_sides ?? {
+                        top: p().frame.padding_px,
+                        right: p().frame.padding_px,
+                        bottom: p().frame.padding_px,
+                        left: p().frame.padding_px,
+                      };
+                    const setSide = (side: keyof PaddingSides, val: number) => {
+                      const clamped = Math.max(0, Math.min(256, val || 0));
+                      props.onDispatch(
+                        updateFrameCommand(
+                          {
+                            padding_sides: { ...sides(), [side]: clamped },
+                          },
+                          `Padding ${side}`,
+                          `frame.padding.${side}`,
+                        ),
+                      );
+                    };
+                    return (
+                      <div class="inspector-field-grid">
+                        <label class="inspector-field">
+                          <span>Top (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={256}
+                            step={4}
+                            value={sides().top}
+                            onInput={(e) =>
+                              setSide("top", Number(e.currentTarget.value))
+                            }
+                          />
+                        </label>
+                        <label class="inspector-field">
+                          <span>Right (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={256}
+                            step={4}
+                            value={sides().right}
+                            onInput={(e) =>
+                              setSide("right", Number(e.currentTarget.value))
+                            }
+                          />
+                        </label>
+                        <label class="inspector-field">
+                          <span>Bottom (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={256}
+                            step={4}
+                            value={sides().bottom}
+                            onInput={(e) =>
+                              setSide("bottom", Number(e.currentTarget.value))
+                            }
+                          />
+                        </label>
+                        <label class="inspector-field">
+                          <span>Left (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={256}
+                            step={4}
+                            value={sides().left}
+                            onInput={(e) =>
+                              setSide("left", Number(e.currentTarget.value))
+                            }
+                          />
+                        </label>
+                      </div>
+                    );
+                  })()}
+                </Show>
+                <div class="inspector-subgroup">
+                  {(() => {
+                    const crop = (): SourceCrop =>
+                      p().frame.crop ?? {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                      };
+                    const effRect = () =>
+                      computeCroppedSourceRect(
+                        props.sourceDims.width,
+                        props.sourceDims.height,
+                        crop(),
+                      );
+                    const effZMax = () =>
+                      computeCroppedLosslessZoomLimit(
+                        props.sourceDims.width,
+                        props.sourceDims.height,
+                        crop(),
+                        props.exportDims.width,
+                        props.exportDims.height,
+                      );
+                    const setEdge = (edge: keyof SourceCrop, pct: number) => {
+                      const next = Math.max(
+                        0,
+                        Math.min(0.45, (pct || 0) / 100),
+                      );
+                      props.onDispatch(
+                        updateFrameCommand(
+                          { crop: { ...crop(), [edge]: next } },
+                          `Crop ${edge}`,
+                          `frame.crop.${edge}`,
+                        ),
+                      );
+                    };
+                    return (
+                      <>
+                        <div class="inspector-header">
+                          <span class="inspector-section__note tabular-nums">
+                            Crop: {effRect().width}&times;{effRect().height} px
+                            &middot; Sharp up to {effZMax().toFixed(2)}x
+                          </span>
+                        </div>
+                        <div class="inspector-field-grid">
+                          <Show when={props.onToggleCropEditMode}>
+                            <button
+                              type="button"
+                              class="bar-chip"
+                              aria-pressed={Boolean(props.cropEditMode)}
+                              onClick={() => props.onToggleCropEditMode?.()}
+                            >
+                              {props.cropEditMode
+                                ? "Done Cropping"
+                                : "Edit Crop"}
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            class="bar-chip"
+                            onClick={() =>
+                              props.onDispatch(
+                                updateFrameCommand(
+                                  {
+                                    crop: {
+                                      left: 0,
+                                      top: 0,
+                                      right: 0,
+                                      bottom: 0,
+                                    },
+                                  },
+                                  "Reset crop",
+                                ),
+                              )
+                            }
+                          >
+                            Reset Crop
+                          </button>
+                        </div>
+                        <div class="inspector-field-grid">
+                          <label class="inspector-field">
+                            <span class="tabular-nums">
+                              Left ({Math.round(crop().left * 100)}%)
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={45}
+                              step={1}
+                              value={Math.round(crop().left * 100)}
+                              onInput={(e) =>
+                                setEdge("left", Number(e.currentTarget.value))
+                              }
+                            />
+                          </label>
+                          <label class="inspector-field">
+                            <span class="tabular-nums">
+                              Top ({Math.round(crop().top * 100)}%)
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={45}
+                              step={1}
+                              value={Math.round(crop().top * 100)}
+                              onInput={(e) =>
+                                setEdge("top", Number(e.currentTarget.value))
+                              }
+                            />
+                          </label>
+                          <label class="inspector-field">
+                            <span class="tabular-nums">
+                              Right ({Math.round(crop().right * 100)}%)
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={45}
+                              step={1}
+                              value={Math.round(crop().right * 100)}
+                              onInput={(e) =>
+                                setEdge("right", Number(e.currentTarget.value))
+                              }
+                            />
+                          </label>
+                          <label class="inspector-field">
+                            <span class="tabular-nums">
+                              Bottom ({Math.round(crop().bottom * 100)}%)
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={45}
+                              step={1}
+                              value={Math.round(crop().bottom * 100)}
+                              onInput={(e) =>
+                                setEdge("bottom", Number(e.currentTarget.value))
+                              }
+                            />
+                          </label>
+                        </div>
+                      </>
+                    );
+                  })()}
+                </div>
                 <label class="inspector-field">
                   <span class="tabular-nums">
                     Corner Radius ({p().frame.corner_radius_px} px)
@@ -1514,6 +2240,173 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                   />
                 </label>
               </div>
+            </Match>
+
+            <Match when={activePanel() === "speed_segment"}>
+              <Show when={selectedSpeedSegment()}>
+                {(seg) => (
+                  <SpeedInspectorSection
+                    segment={seg()}
+                    durationUs={props.durationUs}
+                    onUpdate={(patch, label, mergeKey) =>
+                      props.onDispatch(
+                        updateSpeedSegmentCommand(
+                          seg().id,
+                          patch,
+                          label,
+                          mergeKey,
+                        ),
+                      )
+                    }
+                    onDelete={() => {
+                      props.onDispatch(removeSpeedSegmentCommand(seg().id));
+                      props.onSelect({ kind: "clip" });
+                    }}
+                  />
+                )}
+              </Show>
+            </Match>
+
+            <Match when={activePanel() === "privacy_mask"}>
+              <Show when={selectedPrivacyMask()}>
+                {(mask) => (
+                  <PrivacyMaskInspectorSection
+                    mask={mask()}
+                    durationUs={props.durationUs}
+                    onUpdate={(patch, label, mergeKey) =>
+                      props.onDispatch(
+                        updatePrivacyMaskCommand(
+                          mask().id,
+                          patch,
+                          label,
+                          mergeKey,
+                        ),
+                      )
+                    }
+                    onDelete={() => {
+                      props.onDispatch(removePrivacyMaskCommand(mask().id));
+                      props.onSelect({ kind: "clip" });
+                    }}
+                  />
+                )}
+              </Show>
+            </Match>
+
+            <Match when={activePanel() === "annotation"}>
+              <Show when={selectedAnnotation()}>
+                {(annot) => (
+                  <AnnotationInspectorSection
+                    annotation={annot()}
+                    durationUs={props.durationUs}
+                    onUpdate={(patch, label, mergeKey) =>
+                      props.onDispatch(
+                        updateAnnotationCommand(
+                          annot().id,
+                          patch,
+                          label,
+                          mergeKey,
+                        ),
+                      )
+                    }
+                    onDelete={() => {
+                      props.onDispatch(removeAnnotationCommand(annot().id));
+                      props.onSelect({ kind: "clip" });
+                    }}
+                  />
+                )}
+              </Show>
+            </Match>
+
+            <Match when={activePanel() === "webcam"}>
+              <WebcamInspectorSection
+                webcam={{
+                  ...DEFAULT_WEBCAM_SETTINGS,
+                  ...p().webcam,
+                }}
+                hasVideo={Boolean(props.hasWebcamVideo)}
+                onUpdate={(patch, label, mergeKey) =>
+                  props.onDispatch(updateWebcamCommand(patch, label, mergeKey))
+                }
+                onAttachFile={(file) => props.onAttachWebcamFile?.(file)}
+                onClearVideo={() => props.onClearWebcamVideo?.()}
+              />
+            </Match>
+
+            <Match when={activePanel() === "shortcuts"}>
+              <ShortcutHudInspectorSection
+                hud={{
+                  ...DEFAULT_SHORTCUT_HUD_SETTINGS,
+                  ...p().shortcut_hud,
+                }}
+                onUpdate={(patch, label, mergeKey) =>
+                  props.onDispatch(
+                    updateShortcutHudCommand(patch, label, mergeKey),
+                  )
+                }
+                onAddCap={(label) =>
+                  props.onDispatch(
+                    addShortcutCapCommand(
+                      createDefaultShortcutCap(
+                        `sc-${Date.now()}`,
+                        props.currentTimeUs ?? 0,
+                        label,
+                        p().shortcut_hud?.hold_ms ?? 1400,
+                      ),
+                    ),
+                  )
+                }
+                onDeleteCap={(id) =>
+                  props.onDispatch(removeShortcutCapCommand(id))
+                }
+                onSeek={(timeUs) => props.onSeek?.(timeUs)}
+              />
+            </Match>
+
+            <Match when={activePanel() === "captions"}>
+              <CaptionsInspectorSection
+                captions={{
+                  ...DEFAULT_CAPTION_SETTINGS,
+                  ...p().captions,
+                }}
+                modelsInfo={props.captionModels ?? null}
+                busyAction={props.captionBusyAction ?? null}
+                statusNote={props.captionStatusNote ?? null}
+                onUpdate={(patch, label, mergeKey) =>
+                  props.onDispatch(
+                    updateCaptionsCommand(patch, label, mergeKey),
+                  )
+                }
+                onAddSegment={() => {
+                  const id = `cap-${Date.now()}`;
+                  props.onDispatch(
+                    addCaptionSegmentCommand(
+                      createDefaultCaptionSegment(id, props.currentTimeUs ?? 0),
+                    ),
+                  );
+                }}
+                onUpdateSegment={(id, patch, label, mergeKey) =>
+                  props.onDispatch(
+                    updateCaptionSegmentCommand(id, patch, label, mergeKey),
+                  )
+                }
+                onDeleteSegment={(id) =>
+                  props.onDispatch(removeCaptionSegmentCommand(id))
+                }
+                onCutPhrase={(seg) => props.onCutCaptionPhrase?.(seg)}
+                onSeek={(timeUs) => props.onSeek?.(timeUs)}
+                onDownloadModel={(modelId) =>
+                  props.onDownloadCaptionModel?.(modelId) ?? Promise.resolve()
+                }
+                onTranscribe={(modelId) =>
+                  props.onTranscribeCaptions?.(modelId) ?? Promise.resolve(null)
+                }
+                onExportFile={(format) =>
+                  props.onExportCaptions?.(format) ?? Promise.resolve()
+                }
+                onRefreshModels={() =>
+                  props.onRefreshCaptionModels?.() ?? Promise.resolve()
+                }
+              />
             </Match>
 
             <Match when={activePanel() === "audio"}>
@@ -1628,6 +2521,14 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                     <span>Denoise mic (RNNoise)</span>
                   </label>
                 </div>
+                <Show when={props.onDetectSilences && props.onCutSilences}>
+                  <SilenceTrimSection
+                    onDetectSilences={(opts) =>
+                      props.onDetectSilences?.(opts) ?? Promise.resolve([])
+                    }
+                    onCutSilences={(ranges) => props.onCutSilences?.(ranges)}
+                  />
+                </Show>
               </div>
             </Match>
           </Switch>

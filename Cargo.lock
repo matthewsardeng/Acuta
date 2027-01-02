@@ -3,6 +3,18 @@
 version = 4
 
 [[package]]
+name = "acuta-cli"
+version = "1.1.0"
+dependencies = [
+ "export",
+ "motion-core",
+ "render",
+ "serde",
+ "serde_json",
+ "telemetry-format",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -989,6 +1001,7 @@ dependencies = [
  "render",
  "rgb",
  "serde",
+ "serde_json",
  "telemetry-format",
  "telemetry-win",
  "wgpu",

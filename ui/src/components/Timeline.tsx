@@ -7,9 +7,19 @@ import {
   onCleanup,
   onMount,
 } from "solid-js";
+import { buildTimelineContextMenuItems } from "../annotationModel";
+import type { TimelineContextTarget } from "../annotationModel";
 import { totalKeptDurationUs } from "../editorModel";
 import type { EditorSelection } from "../editorModel";
-import type { EditRange, ZoomSegment } from "../ipc";
+import type {
+  AnnotationItem,
+  AudioWaveformPeaks,
+  EditRange,
+  PrivacyMask,
+  SpeedSegment,
+  ZoomSegment,
+} from "../ipc";
+import { TimelineContextMenu } from "./TimelineContextMenu";
 import { formatTimecodeUs } from "../telemetryDebugModel";
 import {
   DEFAULT_SNAP_THRESHOLD_PX,
@@ -27,6 +37,7 @@ import {
   resizeZoomSegmentStart,
   resolveTimelineKeyAction,
   restoreDeletedRange,
+  isSourceTimeKept,
   shouldIgnoreTimelineGlobalKey,
   snapTimeUs,
   sourceToEditedTimeUs,
@@ -53,7 +64,14 @@ export interface TimelineProps {
   isPlaying: boolean;
   edits: ReadonlyArray<EditRange>;
   zoomSegments: ReadonlyArray<ZoomSegment>;
+  speedSegments?: ReadonlyArray<SpeedSegment>;
+  privacyMasks?: ReadonlyArray<PrivacyMask>;
+  annotations?: ReadonlyArray<AnnotationItem>;
+  waveforms?: ReadonlyArray<AudioWaveformPeaks>;
   clickTimestampsUs: ReadonlyArray<number>;
+  zoomMarkTimestampsUs?: ReadonlyArray<number>;
+  shortcutCapTimestampsUs?: ReadonlyArray<number>;
+  captionRanges?: ReadonlyArray<{ start_us: number; end_us: number }>;
   losslessZoomLimit: number;
   selection: EditorSelection;
   onSelect: (sel: EditorSelection) => void;
@@ -65,6 +83,25 @@ export interface TimelineProps {
     mergeKey?: string,
   ) => void;
   onAddZoomAtPlayhead: () => void;
+  onDuplicateZoomSegment?: (id: string) => void;
+  onAddSpeedAtPlayhead?: () => void;
+  onUpdateSpeedSegment?: (
+    id: string,
+    patch: Partial<SpeedSegment>,
+    label: string,
+  ) => void;
+  onSplitAtPlayhead?: () => void;
+  onDeleteSpeedSegment?: (id: string) => void;
+  onAddPrivacyMaskAtPlayhead?: () => void;
+  onUpdatePrivacyMask?: (
+    id: string,
+    patch: Partial<PrivacyMask>,
+    label: string,
+  ) => void;
+  onDeletePrivacyMask?: (id: string) => void;
+  onAddAnnotationAtPlayhead?: () => void;
+  onDuplicateAnnotation?: (id: string) => void;
+  onDeleteAnnotation?: (id: string) => void;
   onUpdateZoomSegment: (
     id: string,
     patch: Partial<ZoomSegment>,
@@ -101,6 +138,105 @@ export function Timeline(props: TimelineProps) {
   const [cutMarkInUs, setCutMarkInUs] = createSignal<number | null>(null);
   const [cutMarkOutUs, setCutMarkOutUs] = createSignal<number | null>(null);
   const [activeSnap, setActiveSnap] = createSignal<SnapTarget | null>(null);
+  const [contextMenu, setContextMenu] = createSignal<{
+    x: number;
+    y: number;
+    target: TimelineContextTarget;
+  } | null>(null);
+
+  const openContextMenuAt = (
+    x: number,
+    y: number,
+    target: TimelineContextTarget,
+  ) => {
+    setContextMenu({ x, y, target });
+  };
+
+  const openContextMenuForElement = (
+    el: HTMLElement,
+    target: TimelineContextTarget,
+  ) => {
+    const r = el.getBoundingClientRect();
+    openContextMenuAt(r.left + Math.min(24, r.width / 2), r.bottom + 4, target);
+  };
+
+  const handleContextMenuAction = (actionId: string) => {
+    const menu = contextMenu();
+    if (!menu) {
+      return;
+    }
+    const t = menu.target;
+    if (t.kind === "zoom_segment") {
+      if (actionId === "select") {
+        props.onSelect({ kind: "zoom_segment", id: t.id });
+      } else if (actionId === "duplicate") {
+        props.onDuplicateZoomSegment?.(t.id);
+      } else if (actionId === "delete") {
+        props.onDeleteZoomSegment(t.id);
+      }
+      return;
+    }
+    if (t.kind === "speed_segment") {
+      if (actionId === "select") {
+        props.onSelect({ kind: "speed_segment", id: t.id });
+      } else if (actionId === "speed_1x") {
+        props.onUpdateSpeedSegment?.(t.id, { rate: 1.0 }, "Speed 1.0x");
+      } else if (actionId === "speed_2x") {
+        props.onUpdateSpeedSegment?.(t.id, { rate: 2.0 }, "Speed 2.0x");
+      } else if (actionId === "delete") {
+        props.onDeleteSpeedSegment?.(t.id);
+      }
+      return;
+    }
+    if (t.kind === "privacy_mask") {
+      if (actionId === "select") {
+        props.onSelect({ kind: "privacy_mask", id: t.id });
+      } else if (actionId === "mask_pixelate") {
+        props.onUpdatePrivacyMask?.(
+          t.id,
+          { kind: "pixelate" },
+          "Mask mode: Pixelate",
+        );
+      } else if (actionId === "mask_blur") {
+        props.onUpdatePrivacyMask?.(t.id, { kind: "blur" }, "Mask mode: Blur");
+      } else if (actionId === "mask_solid") {
+        props.onUpdatePrivacyMask?.(
+          t.id,
+          { kind: "solid" },
+          "Mask mode: Solid",
+        );
+      } else if (actionId === "delete") {
+        props.onDeletePrivacyMask?.(t.id);
+      }
+      return;
+    }
+    if (t.kind === "annotation") {
+      if (actionId === "select") {
+        props.onSelect({ kind: "annotation", id: t.id });
+      } else if (actionId === "duplicate") {
+        props.onDuplicateAnnotation?.(t.id);
+      } else if (actionId === "delete") {
+        props.onDeleteAnnotation?.(t.id);
+      }
+      return;
+    }
+    if (actionId === "add_zoom") {
+      props.onSeek(t.timeUs);
+      props.onAddZoomAtPlayhead();
+    } else if (actionId === "add_speed") {
+      props.onSeek(t.timeUs);
+      props.onAddSpeedAtPlayhead?.();
+    } else if (actionId === "add_mask") {
+      props.onSeek(t.timeUs);
+      props.onAddPrivacyMaskAtPlayhead?.();
+    } else if (actionId === "add_annotation") {
+      props.onSeek(t.timeUs);
+      props.onAddAnnotationAtPlayhead?.();
+    } else if (actionId === "split") {
+      props.onSeek(t.timeUs);
+      props.onSplitAtPlayhead?.();
+    }
+  };
 
   let scrollRef: HTMLDivElement | undefined;
   let trackRef: HTMLDivElement | undefined;
@@ -628,6 +764,25 @@ export function Timeline(props: TimelineProps) {
       ctx.fillRect(x - 1, RULER_HEIGHT_PX - 5, 2, 4);
     }
 
+    const shortcutTicks = props.shortcutCapTimestampsUs ?? [];
+    if (shortcutTicks.length > 0) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+      for (const scUs of shortcutTicks) {
+        const x = Math.round(scUs * scale);
+        ctx.fillRect(x - 1, 2, 2, 5);
+      }
+    }
+
+    const capRanges = props.captionRanges ?? [];
+    if (capRanges.length > 0) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.42)";
+      for (const range of capRanges) {
+        const x1 = Math.round(range.start_us * scale);
+        const x2 = Math.max(x1 + 2, Math.round(range.end_us * scale));
+        ctx.fillRect(x1, RULER_HEIGHT_PX - 2, x2 - x1, 2);
+      }
+    }
+
     ctx.fillStyle = "#141416";
     ctx.fillRect(0, RULER_HEIGHT_PX, width, TRACK_HEIGHT_PX);
 
@@ -644,6 +799,35 @@ export function Timeline(props: TimelineProps) {
         Math.max(1, Math.round(w) - 1),
         TRACK_HEIGHT_PX - 5,
       );
+    }
+
+    const wfList = props.waveforms ?? [];
+    if (wfList.length > 0) {
+      const midY = RULER_HEIGHT_PX + TRACK_HEIGHT_PX / 2;
+      const maxBarHalfH = (TRACK_HEIGHT_PX - 14) / 2;
+      const wf = wfList.find((w) => w.kind === "mic") ?? wfList[0];
+      const bucketCount = wf.peaks.length;
+      if (bucketCount > 0 && wf.duration_us > 0) {
+        const barStepPx = (wf.duration_us * scale) / bucketCount;
+        const barW = Math.max(1, Math.min(3, barStepPx * 0.72));
+        for (let i = 0; i < bucketCount; i += 1) {
+          const peak = wf.peaks[i];
+          if (peak <= 0.005) {
+            continue;
+          }
+          const tUs = wf.start_us + (i / bucketCount) * wf.duration_us;
+          const x = tUs * scale;
+          if (x < -barW || x > width + barW) {
+            continue;
+          }
+          const halfH = Math.max(1, peak * maxBarHalfH);
+          const keptBar = isSourceTimeKept(kept, tUs, dur);
+          ctx.fillStyle = keptBar
+            ? "rgba(244, 244, 246, 0.34)"
+            : "rgba(244, 244, 246, 0.1)";
+          ctx.fillRect(x, midY - halfH, barW, halfH * 2);
+        }
+      }
     }
 
     for (const gap of deleted) {
@@ -939,6 +1123,30 @@ export function Timeline(props: TimelineProps) {
               />
               <span>Audio</span>
             </button>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              aria-pressed={props.selection.kind === "webcam"}
+              onClick={() => props.onSelect({ kind: "webcam" })}
+            >
+              Webcam
+            </button>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              aria-pressed={props.selection.kind === "shortcuts"}
+              onClick={() => props.onSelect({ kind: "shortcuts" })}
+            >
+              Keys
+            </button>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              aria-pressed={props.selection.kind === "captions"}
+              onClick={() => props.onSelect({ kind: "captions" })}
+            >
+              Captions
+            </button>
           </fieldset>
           <button
             type="button"
@@ -949,6 +1157,46 @@ export function Timeline(props: TimelineProps) {
             <ZoomInIcon size={20} />
             <span>Zoom</span>
           </button>
+          <Show when={props.onSplitAtPlayhead}>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              title="Split clip at playhead"
+              onClick={() => props.onSplitAtPlayhead?.()}
+            >
+              Split
+            </button>
+          </Show>
+          <Show when={props.onAddSpeedAtPlayhead}>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              title="Add speed ramp segment at playhead"
+              onClick={() => props.onAddSpeedAtPlayhead?.()}
+            >
+              + Speed
+            </button>
+          </Show>
+          <Show when={props.onAddPrivacyMaskAtPlayhead}>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              title="Add privacy redaction mask at playhead"
+              onClick={() => props.onAddPrivacyMaskAtPlayhead?.()}
+            >
+              + Mask
+            </button>
+          </Show>
+          <Show when={props.onAddAnnotationAtPlayhead}>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              title="Add vector annotation or callout at playhead"
+              onClick={() => props.onAddAnnotationAtPlayhead?.()}
+            >
+              + Annotate
+            </button>
+          </Show>
         </div>
       </div>
 
@@ -971,6 +1219,13 @@ export function Timeline(props: TimelineProps) {
             height: `${CANVAS_HEIGHT_PX}px`,
           }}
           aria-label="Timeline track"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            openContextMenuAt(e.clientX, e.clientY, {
+              kind: "track",
+              timeUs: clientXToRawUs(e.clientX),
+            });
+          }}
           onPointerDown={(e) => {
             const rect = trackRef?.getBoundingClientRect();
             const localY = rect ? e.clientY - rect.top : 0;
@@ -1030,6 +1285,22 @@ export function Timeline(props: TimelineProps) {
           </For>
 
           <div class="timeline-zoom-lane" aria-label="Zoom segments">
+            <For each={props.zoomMarkTimestampsUs ?? []}>
+              {(markUs) => (
+                <button
+                  type="button"
+                  class="timeline-zoom-mark-tick"
+                  style={{ left: `${usToPx(markUs)}px` }}
+                  aria-label={`Jump to zoom mark at ${formatTimecodeUs(markUs)}`}
+                  title={`Zoom mark · ${formatTimecodeUs(markUs)}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onSeek(markUs);
+                  }}
+                />
+              )}
+            </For>
             <For each={props.zoomSegments}>
               {(seg) => {
                 const leftPx = () => usToPx(seg.start_us);
@@ -1119,7 +1390,28 @@ export function Timeline(props: TimelineProps) {
                         e.stopPropagation();
                         props.onSelect({ kind: "zoom_segment", id: seg.id });
                       }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        props.onSelect({ kind: "zoom_segment", id: seg.id });
+                        openContextMenuAt(e.clientX, e.clientY, {
+                          kind: "zoom_segment",
+                          id: seg.id,
+                        });
+                      }}
                       onKeyDown={(e) => {
+                        if (
+                          e.key === "ContextMenu" ||
+                          (e.shiftKey && e.key === "F10")
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openContextMenuForElement(e.currentTarget, {
+                            kind: "zoom_segment",
+                            id: seg.id,
+                          });
+                          return;
+                        }
                         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
                           e.preventDefault();
                           e.stopPropagation();
@@ -1202,6 +1494,219 @@ export function Timeline(props: TimelineProps) {
             </For>
           </div>
 
+          <Show when={(props.speedSegments?.length ?? 0) > 0}>
+            <div class="timeline-speed-lane" aria-label="Speed ramps">
+              <For each={props.speedSegments ?? []}>
+                {(seg) => {
+                  const leftPx = () => usToPx(seg.start_us);
+                  const widthPx = () =>
+                    Math.max(30, usToPx(seg.end_us) - leftPx());
+                  const isSelected = () =>
+                    props.selection.kind === "speed_segment" &&
+                    props.selection.id === seg.id;
+                  return (
+                    <button
+                      type="button"
+                      class="timeline-speed-chip tabular-nums"
+                      classList={{
+                        "timeline-speed-chip--selected": isSelected(),
+                      }}
+                      style={{
+                        left: `${leftPx()}px`,
+                        width: `${widthPx()}px`,
+                      }}
+                      aria-pressed={isSelected()}
+                      title={`Speed ramp ${seg.rate.toFixed(2)}x (${formatTimecodeUs(seg.start_us)} to ${formatTimecodeUs(seg.end_us)})`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onSelect({ kind: "speed_segment", id: seg.id });
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        props.onSelect({ kind: "speed_segment", id: seg.id });
+                        openContextMenuAt(e.clientX, e.clientY, {
+                          kind: "speed_segment",
+                          id: seg.id,
+                        });
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key === "ContextMenu" ||
+                          (e.shiftKey && e.key === "F10")
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openContextMenuForElement(e.currentTarget, {
+                            kind: "speed_segment",
+                            id: seg.id,
+                          });
+                          return;
+                        }
+                        if (
+                          (e.key === "Delete" || e.key === "Backspace") &&
+                          props.onDeleteSpeedSegment
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          props.onDeleteSpeedSegment(seg.id);
+                        }
+                      }}
+                    >
+                      {seg.rate.toFixed(seg.rate % 1 === 0 ? 0 : 2)}x
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+
+          <Show
+            when={
+              (props.privacyMasks?.length ?? 0) > 0 ||
+              (props.annotations?.length ?? 0) > 0
+            }
+          >
+            <div
+              class="timeline-overlay-lane"
+              aria-label="Masks and annotations"
+            >
+              <For each={props.privacyMasks ?? []}>
+                {(mask) => {
+                  const leftPx = () => usToPx(mask.start_us);
+                  const widthPx = () =>
+                    Math.max(40, usToPx(mask.end_us) - leftPx());
+                  const isSelected = () =>
+                    props.selection.kind === "privacy_mask" &&
+                    props.selection.id === mask.id;
+                  return (
+                    <button
+                      type="button"
+                      class="timeline-overlay-chip timeline-overlay-chip--mask"
+                      classList={{
+                        "timeline-overlay-chip--selected": isSelected(),
+                      }}
+                      style={{
+                        left: `${leftPx()}px`,
+                        width: `${widthPx()}px`,
+                      }}
+                      aria-pressed={isSelected()}
+                      title={`Privacy mask (${mask.kind}) ${formatTimecodeUs(mask.start_us)} to ${formatTimecodeUs(mask.end_us)}`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onSelect({ kind: "privacy_mask", id: mask.id });
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        props.onSelect({ kind: "privacy_mask", id: mask.id });
+                        openContextMenuAt(e.clientX, e.clientY, {
+                          kind: "privacy_mask",
+                          id: mask.id,
+                        });
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key === "ContextMenu" ||
+                          (e.shiftKey && e.key === "F10")
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openContextMenuForElement(e.currentTarget, {
+                            kind: "privacy_mask",
+                            id: mask.id,
+                          });
+                          return;
+                        }
+                        if (
+                          (e.key === "Delete" || e.key === "Backspace") &&
+                          props.onDeletePrivacyMask
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          props.onDeletePrivacyMask(mask.id);
+                        }
+                      }}
+                    >
+                      Mask
+                    </button>
+                  );
+                }}
+              </For>
+              <For each={props.annotations ?? []}>
+                {(annot) => {
+                  const leftPx = () => usToPx(annot.start_us);
+                  const widthPx = () =>
+                    Math.max(40, usToPx(annot.end_us) - leftPx());
+                  const isSelected = () =>
+                    props.selection.kind === "annotation" &&
+                    props.selection.id === annot.id;
+                  const label = () =>
+                    annot.kind === "callout"
+                      ? annot.text.trim() || "Callout"
+                      : annot.kind === "box"
+                        ? "Box"
+                        : "Arrow";
+                  return (
+                    <button
+                      type="button"
+                      class="timeline-overlay-chip timeline-overlay-chip--annot"
+                      classList={{
+                        "timeline-overlay-chip--selected": isSelected(),
+                      }}
+                      style={{
+                        left: `${leftPx()}px`,
+                        width: `${widthPx()}px`,
+                      }}
+                      aria-pressed={isSelected()}
+                      title={`Annotation (${annot.kind}) ${formatTimecodeUs(annot.start_us)} to ${formatTimecodeUs(annot.end_us)}`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onSelect({ kind: "annotation", id: annot.id });
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        props.onSelect({ kind: "annotation", id: annot.id });
+                        openContextMenuAt(e.clientX, e.clientY, {
+                          kind: "annotation",
+                          id: annot.id,
+                        });
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key === "ContextMenu" ||
+                          (e.shiftKey && e.key === "F10")
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openContextMenuForElement(e.currentTarget, {
+                            kind: "annotation",
+                            id: annot.id,
+                          });
+                          return;
+                        }
+                        if (
+                          (e.key === "Delete" || e.key === "Backspace") &&
+                          props.onDeleteAnnotation
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          props.onDeleteAnnotation(annot.id);
+                        }
+                      }}
+                    >
+                      {label()}
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+
           <button
             type="button"
             role="slider"
@@ -1278,6 +1783,17 @@ export function Timeline(props: TimelineProps) {
           </div>
         </div>
       </div>
+      <Show when={contextMenu()}>
+        {(menu) => (
+          <TimelineContextMenu
+            x={menu().x}
+            y={menu().y}
+            items={buildTimelineContextMenuItems(menu().target)}
+            onAction={handleContextMenuAction}
+            onClose={() => setContextMenu(null)}
+          />
+        )}
+      </Show>
     </section>
   );
 }

@@ -288,6 +288,9 @@ mod wasm_abi {
         ripple_enabled: u32,
         ripple_duration_ms: u32,
         ripple_opacity: f32,
+        sway_strength: f32,
+        loop_cursor: u32,
+        loop_blend_ms: u32,
         scratch_raw_x: *mut f32,
         scratch_raw_y: *mut f32,
         scratch_in_gap: *mut u8,
@@ -302,6 +305,9 @@ mod wasm_abi {
         out_ripple_alpha: *mut f32,
         out_ripple_x: *mut f32,
         out_ripple_y: *mut f32,
+        out_cursor_sway_rad: *mut f32,
+        out_cursor_vel_x: *mut f32,
+        out_cursor_vel_y: *mut f32,
     ) -> u64 {
         let mt = if move_len == 0 {
             &[]
@@ -360,6 +366,9 @@ mod wasm_abi {
             ripple_alpha: std::slice::from_raw_parts_mut(out_ripple_alpha, duration_ms),
             ripple_x: std::slice::from_raw_parts_mut(out_ripple_x, duration_ms),
             ripple_y: std::slice::from_raw_parts_mut(out_ripple_y, duration_ms),
+            cursor_sway_rad: std::slice::from_raw_parts_mut(out_cursor_sway_rad, duration_ms),
+            cursor_vel_x: std::slice::from_raw_parts_mut(out_cursor_vel_x, duration_ms),
+            cursor_vel_y: std::slice::from_raw_parts_mut(out_cursor_vel_y, duration_ms),
         };
 
         let cfg = CursorBakeConfig {
@@ -376,6 +385,9 @@ mod wasm_abi {
             ripple_enabled: ripple_enabled != 0,
             ripple_duration_ms,
             ripple_opacity,
+            sway_strength,
+            loop_cursor: loop_cursor != 0,
+            loop_blend_ms,
         };
 
         bake_cursor_motion_into(
@@ -407,6 +419,9 @@ mod wasm_abi {
             outputs.ripple_alpha,
             outputs.ripple_x,
             outputs.ripple_y,
+            outputs.cursor_sway_rad,
+            outputs.cursor_vel_x,
+            outputs.cursor_vel_y,
         ])
     }
 
@@ -430,6 +445,7 @@ mod wasm_abi {
         trig_click: u32,
         trig_focus: u32,
         trig_caret: u32,
+        trig_zoom_mark: u32,
         scale: f32,
         hold_ms: u32,
         min_gap_ms: u32,
@@ -492,6 +508,7 @@ mod wasm_abi {
                 click: trig_click != 0,
                 focus: trig_focus != 0,
                 caret: trig_caret != 0,
+                zoom_mark: trig_zoom_mark != 0,
             },
             scale,
             hold_ms,
@@ -1293,5 +1310,30 @@ mod tests {
                 oz[ms]
             );
         }
+    }
+
+    #[test]
+    fn zoom_mark_triggers_generate_segments_independently_of_clicks() {
+        let segs = generate_auto_zoom_segments(
+            &[AutoZoomTriggerEvent::zoom_mark(2_000_000, 640.0, 360.0)],
+            8_000_000,
+            AutoZoomConfig {
+                enabled: true,
+                triggers: AutoZoomTriggersSpec {
+                    click: false,
+                    focus: false,
+                    caret: false,
+                    zoom_mark: true,
+                },
+                scale: 1.5,
+                allow_upscaling: true,
+                ..AutoZoomConfig::default()
+            },
+        );
+        assert_eq!(segs.len(), 1);
+        assert!(matches!(
+            segs[0].target,
+            CameraZoomTarget::FollowCursor { .. }
+        ));
     }
 }

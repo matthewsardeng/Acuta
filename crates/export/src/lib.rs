@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod captions;
 #[cfg(target_os = "windows")]
 pub(crate) mod d3d_interop;
 #[cfg(target_os = "windows")]
@@ -14,10 +15,18 @@ pub mod renderer;
 pub mod schedule;
 
 pub use audio::{
-    decode_audio_file_48k, denoise_mic_rnnoise_48k, mix_audio_tracks, prepare_export_audio,
-    resample_pcm_drift_compensated, resolve_export_drift_ppm, us_to_samples_48k,
-    AudioMixTrackInput, DecodedAudioTrack, MixedAudio, CUT_FADE_SAMPLES, EXPORT_AUDIO_CHANNELS,
-    EXPORT_AUDIO_SAMPLE_RATE,
+    compute_waveform_peaks, decode_audio_file_48k, denoise_mic_rnnoise_48k, detect_silence_ranges,
+    mix_audio_tracks, mix_audio_tracks_with_speed, prepare_export_audio,
+    prepare_export_audio_with_speed, resample_pcm_drift_compensated, resolve_export_drift_ppm,
+    us_to_samples_48k, AudioMixTrackInput, AudioWaveformPeaks, DecodedAudioTrack, MixedAudio,
+    SilenceRange, CUT_FADE_SAMPLES, EXPORT_AUDIO_CHANNELS, EXPORT_AUDIO_SAMPLE_RATE,
+};
+pub use captions::{
+    default_models_dir, draft_speech_segments_from_audio, find_caption_model_spec,
+    format_captions_srt, format_captions_vtt, list_caption_models, parse_srt_or_vtt,
+    parse_whisper_json, resolve_whisper_cli_bin, transcribe_audio_offline, write_pcm16_16khz_wav,
+    CaptionModelInfo, CaptionModelSpec, CaptionModelsResponse, OfflineTranscriptionResult,
+    CAPTION_MODEL_CATALOG,
 };
 
 pub use decoder::{DecodedSourceFrame, FfmpegVideoDecoder, SourceChroma};
@@ -40,4 +49,7 @@ pub use presets::{
 };
 pub use render::UpscaleMode;
 pub use renderer::{NativeExportRenderer, RenderedFrame, RING_DEPTH};
-pub use schedule::{normalize_edits, CfrExportSchedule, HasPtsUs, SourceFrameSelector};
+pub use schedule::{
+    build_timed_spans, normalize_edits, CfrExportSchedule, HasPtsUs, SourceFrameSelector,
+    TimedEditSpan,
+};

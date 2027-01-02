@@ -106,6 +106,9 @@ workerScope.onmessage = (event: MessageEvent<MotionWorkerRequest>) => {
         tracks.rippleAlpha.buffer,
         tracks.rippleX.buffer,
         tracks.rippleY.buffer,
+        tracks.cursorSwayRad.buffer,
+        tracks.cursorVelX.buffer,
+        tracks.cursorVelY.buffer,
       ];
       workerScope.postMessage(
         { kind: "full", requestId: msg.requestId, tracks },

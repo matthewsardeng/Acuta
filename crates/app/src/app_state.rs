@@ -400,6 +400,21 @@ pub(crate) fn dispatch_hotkey_action(app: AppHandle, action: HotkeyAction) {
                 }
                 RecordingPhase::Idle => {}
             },
+            HotkeyAction::MarkZoom => {
+                if phase == RecordingPhase::Recording {
+                    match state.recorder.mark_zoom_moment() {
+                        Ok(elapsed_us) => {
+                            let _ = app.emit(
+                                "recording-zoom-marked",
+                                serde_json::json!({ "elapsed_ms": elapsed_us / 1_000 }),
+                            );
+                        }
+                        Err(err) => {
+                            let _ = app.emit("recorder://recording-error", err);
+                        }
+                    }
+                }
+            }
         }
 
         state.hotkey_busy.store(false, Ordering::Release);

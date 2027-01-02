@@ -1,13 +1,29 @@
 import type {
+  AnnotationItem,
   AudioProjectSettings,
   AutoZoomSettings,
+  CaptionSegment,
+  CaptionSettings,
   CursorSettings,
   EditRange,
   EditorProjectWorkspace,
   FrameSettings,
+  PrivacyMask,
   ProjectFile,
+  ShortcutCapEvent,
+  ShortcutHudSettings,
+  SpeedSegment,
+  WebcamSettings,
   ZoomSegment,
 } from "./ipc";
+import {
+  DEFAULT_CAPTION_SETTINGS,
+  syncSegmentWordsFromText,
+} from "./captionModel";
+import {
+  DEFAULT_SHORTCUT_HUD_SETTINGS,
+  DEFAULT_WEBCAM_SETTINGS,
+} from "./webcamShortcutModel";
 
 export const DEFAULT_HISTORY_MAX_DEPTH = 100;
 export const DEFAULT_MERGE_WINDOW_MS = 400;
@@ -16,6 +32,12 @@ export const DEFAULT_AUTOSAVE_DELAY_MS = 600;
 export type EditorSelection =
   | { kind: "clip" }
   | { kind: "zoom_segment"; id: string }
+  | { kind: "speed_segment"; id: string }
+  | { kind: "privacy_mask"; id: string }
+  | { kind: "annotation"; id: string }
+  | { kind: "webcam" }
+  | { kind: "shortcuts" }
+  | { kind: "captions" }
   | { kind: "cursor" }
   | { kind: "frame" }
   | { kind: "audio" };
@@ -25,10 +47,28 @@ export type InspectorPanelKind = EditorSelection["kind"];
 export function resolveInspectorPanel(
   selection: EditorSelection,
   zoomSegments: ReadonlyArray<ZoomSegment>,
+  speedSegments?: ReadonlyArray<SpeedSegment>,
+  privacyMasks?: ReadonlyArray<PrivacyMask>,
+  annotations?: ReadonlyArray<AnnotationItem>,
 ): InspectorPanelKind {
   if (selection.kind === "zoom_segment") {
     return zoomSegments.some((s) => s.id === selection.id)
       ? "zoom_segment"
+      : "clip";
+  }
+  if (selection.kind === "speed_segment") {
+    return (speedSegments ?? []).some((s) => s.id === selection.id)
+      ? "speed_segment"
+      : "clip";
+  }
+  if (selection.kind === "privacy_mask") {
+    return (privacyMasks ?? []).some((m) => m.id === selection.id)
+      ? "privacy_mask"
+      : "clip";
+  }
+  if (selection.kind === "annotation") {
+    return (annotations ?? []).some((a) => a.id === selection.id)
+      ? "annotation"
       : "clip";
   }
   return selection.kind;
@@ -145,6 +185,259 @@ export function updateZoomSegmentCommand(
 export function removeZoomSegmentCommand(id: string): EditorCommand {
   return createPatchProjectCommand("Delete zoom segment", (draft) => {
     draft.zoom.segments = draft.zoom.segments.filter((s) => s.id !== id);
+  });
+}
+
+export function addSpeedSegmentCommand(segment: SpeedSegment): EditorCommand {
+  const copy = structuredClone(segment);
+  return createPatchProjectCommand("Add speed ramp", (draft) => {
+    const next = [...(draft.speed_segments ?? []), structuredClone(copy)];
+    next.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+    draft.speed_segments = next;
+  });
+}
+
+export function updateSpeedSegmentCommand(
+  id: string,
+  patch: Partial<SpeedSegment>,
+  label = "Update speed ramp",
+  mergeKey?: string,
+): EditorCommand {
+  const patchCopy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      const list = draft.speed_segments ?? [];
+      const idx = list.findIndex((s) => s.id === id);
+      if (idx === -1) {
+        return;
+      }
+      list[idx] = { ...list[idx], ...structuredClone(patchCopy) };
+      list.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+      draft.speed_segments = list;
+    },
+    mergeKey,
+  );
+}
+
+export function removeSpeedSegmentCommand(id: string): EditorCommand {
+  return createPatchProjectCommand("Delete speed ramp", (draft) => {
+    draft.speed_segments = (draft.speed_segments ?? []).filter(
+      (s) => s.id !== id,
+    );
+  });
+}
+
+export function addPrivacyMaskCommand(mask: PrivacyMask): EditorCommand {
+  const copy = structuredClone(mask);
+  return createPatchProjectCommand("Add privacy mask", (draft) => {
+    const next = [...(draft.privacy_masks ?? []), structuredClone(copy)];
+    next.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+    draft.privacy_masks = next;
+  });
+}
+
+export function updatePrivacyMaskCommand(
+  id: string,
+  patch: Partial<PrivacyMask>,
+  label = "Update privacy mask",
+  mergeKey?: string,
+): EditorCommand {
+  const patchCopy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      const list = draft.privacy_masks ?? [];
+      const idx = list.findIndex((m) => m.id === id);
+      if (idx === -1) {
+        return;
+      }
+      list[idx] = { ...list[idx], ...structuredClone(patchCopy) };
+      list.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+      draft.privacy_masks = list;
+    },
+    mergeKey,
+  );
+}
+
+export function removePrivacyMaskCommand(id: string): EditorCommand {
+  return createPatchProjectCommand("Delete privacy mask", (draft) => {
+    draft.privacy_masks = (draft.privacy_masks ?? []).filter(
+      (m) => m.id !== id,
+    );
+  });
+}
+
+export function addAnnotationCommand(item: AnnotationItem): EditorCommand {
+  const copy = structuredClone(item);
+  return createPatchProjectCommand("Add annotation", (draft) => {
+    const next = [...(draft.annotations ?? []), structuredClone(copy)];
+    next.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+    draft.annotations = next;
+  });
+}
+
+export function updateAnnotationCommand(
+  id: string,
+  patch: Partial<AnnotationItem>,
+  label = "Update annotation",
+  mergeKey?: string,
+): EditorCommand {
+  const patchCopy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      const list = draft.annotations ?? [];
+      const idx = list.findIndex((a) => a.id === id);
+      if (idx === -1) {
+        return;
+      }
+      list[idx] = { ...list[idx], ...structuredClone(patchCopy) };
+      list.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+      draft.annotations = list;
+    },
+    mergeKey,
+  );
+}
+
+export function removeAnnotationCommand(id: string): EditorCommand {
+  return createPatchProjectCommand("Delete annotation", (draft) => {
+    draft.annotations = (draft.annotations ?? []).filter((a) => a.id !== id);
+  });
+}
+
+export function updateWebcamCommand(
+  patch: Partial<WebcamSettings>,
+  label = "Update webcam",
+  mergeKey?: string,
+): EditorCommand {
+  const copy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      draft.webcam = {
+        ...DEFAULT_WEBCAM_SETTINGS,
+        ...draft.webcam,
+        ...structuredClone(copy),
+      };
+    },
+    mergeKey,
+  );
+}
+
+export function updateShortcutHudCommand(
+  patch: Partial<ShortcutHudSettings>,
+  label = "Update shortcut HUD",
+  mergeKey?: string,
+): EditorCommand {
+  const copy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      draft.shortcut_hud = {
+        ...DEFAULT_SHORTCUT_HUD_SETTINGS,
+        ...draft.shortcut_hud,
+        ...structuredClone(copy),
+      };
+    },
+    mergeKey,
+  );
+}
+
+export function addShortcutCapCommand(event: ShortcutCapEvent): EditorCommand {
+  const copy = structuredClone(event);
+  return createPatchProjectCommand("Add shortcut cap", (draft) => {
+    const hud = {
+      ...DEFAULT_SHORTCUT_HUD_SETTINGS,
+      ...draft.shortcut_hud,
+    };
+    const next = [...hud.events, structuredClone(copy)];
+    next.sort((a, b) => a.t_us - b.t_us);
+    hud.events = next;
+    draft.shortcut_hud = hud;
+  });
+}
+
+export function removeShortcutCapCommand(id: string): EditorCommand {
+  return createPatchProjectCommand("Delete shortcut cap", (draft) => {
+    const hud = {
+      ...DEFAULT_SHORTCUT_HUD_SETTINGS,
+      ...draft.shortcut_hud,
+    };
+    hud.events = hud.events.filter((e) => e.id !== id);
+    draft.shortcut_hud = hud;
+  });
+}
+
+export function updateCaptionsCommand(
+  patch: Partial<CaptionSettings>,
+  label = "Update captions",
+  mergeKey?: string,
+): EditorCommand {
+  const copy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      draft.captions = {
+        ...DEFAULT_CAPTION_SETTINGS,
+        ...draft.captions,
+        ...structuredClone(copy),
+      };
+    },
+    mergeKey,
+  );
+}
+
+export function addCaptionSegmentCommand(
+  segment: CaptionSegment,
+): EditorCommand {
+  const copy = structuredClone(segment);
+  return createPatchProjectCommand("Add caption", (draft) => {
+    const captions = {
+      ...DEFAULT_CAPTION_SETTINGS,
+      ...draft.captions,
+    };
+    const next = [...captions.segments, structuredClone(copy)];
+    next.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+    captions.segments = next;
+    captions.enabled = true;
+    draft.captions = captions;
+  });
+}
+
+export function updateCaptionSegmentCommand(
+  id: string,
+  patch: Partial<CaptionSegment>,
+  label = "Edit caption",
+  mergeKey?: string,
+): EditorCommand {
+  const copy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      const captions = {
+        ...DEFAULT_CAPTION_SETTINGS,
+        ...draft.captions,
+      };
+      captions.segments = captions.segments
+        .map((seg) =>
+          seg.id === id ? { ...seg, ...structuredClone(copy) } : seg,
+        )
+        .sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+      draft.captions = captions;
+    },
+    mergeKey,
+  );
+}
+
+export function removeCaptionSegmentCommand(id: string): EditorCommand {
+  return createPatchProjectCommand("Delete caption", (draft) => {
+    const captions = {
+      ...DEFAULT_CAPTION_SETTINGS,
+      ...draft.captions,
+    };
+    captions.segments = captions.segments.filter((s) => s.id !== id);
+    draft.captions = captions;
   });
 }
 
@@ -533,17 +826,72 @@ export function createSyntheticEditorWorkspace(): EditorProjectWorkspace {
       schema_version: 1,
       recording_path: "synthetic://rec_2026-12-05_demo",
       edits: [{ src_in_us: 0, src_out_us: durationUs }],
+      speed_segments: [],
+      privacy_masks: [],
+      annotations: [],
+      webcam: structuredClone(DEFAULT_WEBCAM_SETTINGS),
+      shortcut_hud: {
+        ...structuredClone(DEFAULT_SHORTCUT_HUD_SETTINGS),
+        events: [
+          {
+            id: "sc-demo-1",
+            t_us: 2_000_000,
+            duration_ms: 1400,
+            label: "Ctrl+K",
+          },
+        ],
+      },
+      captions: {
+        ...structuredClone(DEFAULT_CAPTION_SETTINGS),
+        enabled: true,
+        segments: [
+          {
+            id: "cap-demo-1",
+            start_us: 500_000,
+            end_us: 3_500_000,
+            text: "Local offline captions stay on device",
+            words: syncSegmentWordsFromText(
+              "Local offline captions stay on device",
+              500_000,
+              3_500_000,
+            ),
+          },
+          {
+            id: "cap-demo-2",
+            start_us: 4_000_000,
+            end_us: 7_200_000,
+            text: "Click any phrase to edit or cut",
+            words: syncSegmentWordsFromText(
+              "Click any phrase to edit or cut",
+              4_000_000,
+              7_200_000,
+            ),
+          },
+        ],
+      },
       cursor: {
         renderer: "vector",
         size: 1.0,
+        keep_size_constant_on_zoom: true,
+        sway_strength: 0,
+        click_bounce_strength: 0.12,
+        motion_blur_strength: 0,
+        loop_cursor: false,
         spring: { stiffness: 676, damping: 52 },
         idle_hide: { enabled: true, after_ms: 3000, fade_ms: 400 },
-        ripple: { enabled: true, radius: 28, duration_ms: 320, opacity: 0.45 },
+        ripple: {
+          enabled: true,
+          style: "ripple",
+          color: "#FFFFFF",
+          radius: 28,
+          duration_ms: 320,
+          opacity: 0.45,
+        },
       },
       zoom: {
         auto: {
           enabled: true,
-          triggers: { click: true, focus: true, caret: true },
+          triggers: { click: true, focus: true, caret: true, zoom_mark: true },
           scale: 1.33,
           hold_ms: 1200,
           min_gap_ms: 600,
@@ -568,8 +916,12 @@ export function createSyntheticEditorWorkspace(): EditorProjectWorkspace {
       frame: {
         background: { kind: "solid", color: "#141416" },
         padding_px: 48,
+        padding_sides: null,
         corner_radius_px: 12,
         shadow: { blur: 32, opacity: 0.45, offset_y: 12 },
+        aspect_ratio: "auto",
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+        device_frame: "none",
       },
       audio: {
         tracks: {

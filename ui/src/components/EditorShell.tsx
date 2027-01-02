@@ -7,6 +7,18 @@ import {
   onCleanup,
   onMount,
 } from "solid-js";
+import {
+  activeAnnotationsAtUs,
+  activePrivacyMasksAtUs,
+  createDefaultAnnotation,
+  createDefaultPrivacyMask,
+} from "../annotationModel";
+import {
+  DEFAULT_CAPTION_SETTINGS,
+  activeCaptionAtUs,
+  normalizeCaptionStyle,
+  resolveCaptionPositionY,
+} from "../captionModel";
 import { AudioPlaybackEngine } from "../audioPlayback";
 import {
   RenderCursorAtlasWasm,
@@ -18,12 +30,24 @@ import type { DecodedCursorBitmap } from "../cursorAtlas";
 import {
   CommandStack,
   DebouncedAutosaver,
+  addAnnotationCommand,
+  addPrivacyMaskCommand,
+  addSpeedSegmentCommand,
   addZoomSegmentCommand,
   createSyntheticEditorWorkspace,
   regenerateAutoZoomCommand,
+  removeAnnotationCommand,
+  removePrivacyMaskCommand,
+  removeSpeedSegmentCommand,
   removeZoomSegmentCommand,
+  updateAnnotationCommand,
+  updateCaptionsCommand,
   updateEditsCommand,
   updateExportCommand,
+  updateFrameCommand,
+  updatePrivacyMaskCommand,
+  updateSpeedSegmentCommand,
+  updateWebcamCommand,
   updateZoomSegmentCommand,
 } from "../editorModel";
 import type {
@@ -42,16 +66,32 @@ import {
 import type { ExportPresetId } from "../exportModel";
 import { invokeCommand, isTauriRuntime, listenEvent } from "../ipc";
 import type {
+  AudioWaveformPeaks,
   AutoZoomSettings,
+  CaptionModelsResponse,
+  CaptionSegment,
+  DesktopWallpaperInfo,
   EditorProjectWorkspace,
   ExportJobStatus,
+  OfflineTranscriptionResult,
   PreviewIndexPayload,
   ProjectFile,
+  ProjectSummary,
   ProxyStatusEvent,
   RecordingFolderSummary,
+  SettingsResponse,
+  SilenceRange,
+  SourceCrop,
   TelemetryDebugSession,
   TelemetryTimelineData,
+  ThemePreference,
+  WebcamAssetInfo,
 } from "../ipc";
+import {
+  applyThemePreference,
+  cycleThemePreference,
+  formatThemeLabel,
+} from "../styles/theme";
 import { MotionWorkerClient } from "../motionClient";
 import {
   MotionCoreWasm,
@@ -65,25 +105,50 @@ import {
   checkWebCodecsSupport,
   decodeBase64ToBytes,
 } from "../previewPlayback";
+import {
+  cutSilencesFromEdits,
+  effectiveSpeedRateAtUs,
+  splitEditAtPlayhead,
+  synthesizeFallbackWaveform,
+} from "../speedModel";
 import { formatTimecodeUs } from "../telemetryDebugModel";
-import { getClipTrimBounds, resolvePlaybackSourceTime } from "../timelineModel";
+import {
+  cutRangeFromEdits,
+  getClipTrimBounds,
+  resolvePlaybackSourceTime,
+} from "../timelineModel";
+import {
+  DEFAULT_SHORTCUT_HUD_SETTINGS,
+  DEFAULT_WEBCAM_SETTINGS,
+  activeShortcutCapsAtUs,
+  resolveShortcutBadgePositions,
+} from "../webcamShortcutModel";
 import {
   WebGpuPreviewRenderer,
+  computeCompositorUniforms,
   computeEffectiveCursorPx,
   isCameraStaticHold,
   isWebGpuAvailable,
+  rasterizeCalloutOverlayCanvas,
 } from "../webgpuPreview";
 import type {
+  CalloutOverlayPlacement,
+  CaptionBurnInInput,
   CompositorCursorInput,
   CompositorRippleInput,
+  ShortcutHudBadgeInput,
 } from "../webgpuPreview";
 import {
   clampZoomScaleToLossless,
-  computeLosslessZoomLimit,
+  computeCroppedLosslessZoomLimit,
+  computeCroppedSourceRect,
   formatLosslessZoom,
+  resolveAspectDimensions,
 } from "../zoom";
+import { createSyntheticLibraryProjects } from "../libraryModel";
 import { ContextualInspector } from "./ContextualInspector";
 import { ExportDialog } from "./ExportDialog";
+import { ProjectLibraryModal } from "./ProjectLibraryModal";
 import { Timeline } from "./Timeline";
 import { ExportIcon, RedoIcon, UndoIcon } from "./icons/Icons";
 
@@ -154,12 +219,28 @@ export function EditorShell() {
     Record<string, string>
   >({});
   const [cursorAtlasReady, setCursorAtlasReady] = createSignal(false);
+  const [waveforms, setWaveforms] = createSignal<Array<AudioWaveformPeaks>>([]);
+  const [webcamUrl, setWebcamUrl] = createSignal<string | null>(null);
+  const [captionModels, setCaptionModels] =
+    createSignal<CaptionModelsResponse | null>(null);
+  const [captionBusyAction, setCaptionBusyAction] = createSignal<string | null>(
+    null,
+  );
+  const [captionStatusNote, setCaptionStatusNote] = createSignal<string | null>(
+    null,
+  );
   const [bgImageReadyTick, setBgImageReadyTick] = createSignal(0);
   const [gpuRendererTick, setGpuRendererTick] = createSignal(0);
   const [bakedTracks, setBakedTracks] = createSignal<BakedMotionTracks | null>(
     null,
   );
   const [showExportDialog, setShowExportDialog] = createSignal(false);
+  const [showLibraryModal, setShowLibraryModal] = createSignal(false);
+  const [libraryProjects, setLibraryProjects] = createSignal<
+    Array<ProjectSummary>
+  >([]);
+  const [libraryBusy, setLibraryBusy] = createSignal(false);
+  const [libraryNotice, setLibraryNotice] = createSignal<string | null>(null);
   const [exportStatus, setExportStatus] = createSignal<ExportJobStatus>(
     createIdleExportStatus(),
   );
@@ -175,7 +256,9 @@ export function EditorShell() {
   const pendingCursorBitmapFetches = new Set<string>();
   let loadedBgImageUrl: string | null = null;
   let videoRef: HTMLVideoElement | undefined;
+  let webcamVideoRef: HTMLVideoElement | undefined;
   let webgpuCanvasRef: HTMLCanvasElement | undefined;
+  let webcamObjectUrl: string | null = null;
   let gpuRenderer: WebGpuPreviewRenderer | null = null;
   let gpuRendererCanvas: HTMLCanvasElement | null = null;
   let previewController: WebCodecsPreviewController | null = null;
@@ -245,10 +328,11 @@ export function EditorShell() {
 
   const exportDims = createMemo(() => {
     const p = project();
-    return {
-      width: Math.max(1, p?.export.resolution.width ?? 1920),
-      height: Math.max(1, p?.export.resolution.height ?? 1080),
-    };
+    return resolveAspectDimensions(
+      p?.frame.aspect_ratio,
+      Math.max(1, p?.export.resolution.width ?? 1920),
+      Math.max(1, p?.export.resolution.height ?? 1080),
+    );
   });
 
   const durationUs = createMemo(() =>
@@ -256,13 +340,294 @@ export function EditorShell() {
   );
 
   const losslessZoomLimit = createMemo(() =>
-    computeLosslessZoomLimit(
+    computeCroppedLosslessZoomLimit(
       sourceDims().width,
       sourceDims().height,
+      project()?.frame.crop,
       exportDims().width,
       exportDims().height,
     ),
   );
+  const [cropEditMode, setCropEditMode] = createSignal(false);
+  const [wallpaperNotice, setWallpaperNotice] = createSignal<string | null>(
+    null,
+  );
+  let cropOverlayRef: HTMLDivElement | undefined;
+  let overlayHandleRef: HTMLDivElement | undefined;
+  let webcamDragRef: HTMLDivElement | undefined;
+
+  const attachWebcamFile = (file: File) => {
+    const fileWithPath = file as File & { path?: string };
+    if (tauri && fileWithPath.path) {
+      void invokeCommand<WebcamAssetInfo>("register_webcam_video", {
+        path: fileWithPath.path,
+      })
+        .then((info) => {
+          setWebcamUrl(info.media_url);
+          dispatchCommand(
+            updateWebcamCommand(
+              { enabled: true, video_path: info.path },
+              "Attach webcam video",
+            ),
+          );
+        })
+        .catch((error: unknown) => setErrorMsg(String(error)));
+      return;
+    }
+    if (webcamObjectUrl) {
+      URL.revokeObjectURL(webcamObjectUrl);
+    }
+    webcamObjectUrl = URL.createObjectURL(file);
+    setWebcamUrl(webcamObjectUrl);
+    dispatchCommand(
+      updateWebcamCommand(
+        { enabled: true, video_path: file.name },
+        "Attach webcam video",
+      ),
+    );
+  };
+
+  const clearWebcamVideo = () => {
+    if (webcamObjectUrl) {
+      URL.revokeObjectURL(webcamObjectUrl);
+      webcamObjectUrl = null;
+    }
+    setWebcamUrl(null);
+    gpuRenderer?.clearWebcam();
+    dispatchCommand(
+      updateWebcamCommand({ video_path: null }, "Remove webcam video"),
+    );
+  };
+
+  const beginWebcamDrag = (ev: PointerEvent) => {
+    const box = webcamDragRef?.getBoundingClientRect();
+    if (!box || box.width <= 0 || box.height <= 0) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    const move = (m: PointerEvent) => {
+      const nx = Math.max(
+        0.05,
+        Math.min(0.95, (m.clientX - box.left) / box.width),
+      );
+      const ny = Math.max(
+        0.05,
+        Math.min(0.95, (m.clientY - box.top) / box.height),
+      );
+      dispatchCommand(
+        updateWebcamCommand(
+          { pos_x: nx, pos_y: ny },
+          "Move webcam PiP",
+          "webcam.drag",
+        ),
+      );
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  const beginPrivacyMaskDrag = (
+    maskId: string,
+    mode: "move" | "resize",
+    ev: PointerEvent,
+  ) => {
+    const p = project();
+    const mask = (p?.privacy_masks ?? []).find((m) => m.id === maskId);
+    const box = overlayHandleRef?.getBoundingClientRect();
+    if (!mask || !box || box.width <= 0 || box.height <= 0) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const start = { ...mask };
+    const onMove = (m: PointerEvent) => {
+      const dx = (m.clientX - startX) / box.width;
+      const dy = (m.clientY - startY) / box.height;
+      if (mode === "move") {
+        const nx = Math.max(0, Math.min(1 - start.width, start.x + dx));
+        const ny = Math.max(0, Math.min(1 - start.height, start.y + dy));
+        dispatchCommand(
+          updatePrivacyMaskCommand(
+            maskId,
+            { x: nx, y: ny },
+            "Move privacy mask",
+            `mask.${maskId}.move`,
+          ),
+        );
+      } else {
+        const nw = Math.max(0.03, Math.min(1 - start.x, start.width + dx));
+        const nh = Math.max(0.03, Math.min(1 - start.y, start.height + dy));
+        dispatchCommand(
+          updatePrivacyMaskCommand(
+            maskId,
+            { width: nw, height: nh },
+            "Resize privacy mask",
+            `mask.${maskId}.resize`,
+          ),
+        );
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const beginAnnotationPointDrag = (
+    annotId: string,
+    point: "p0" | "p1",
+    ev: PointerEvent,
+  ) => {
+    const p = project();
+    const annot = (p?.annotations ?? []).find((a) => a.id === annotId);
+    const box = overlayHandleRef?.getBoundingClientRect();
+    if (!annot || !box || box.width <= 0 || box.height <= 0) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const base = { x: annot.x, y: annot.y, x2: annot.x2, y2: annot.y2 };
+    const onMove = (m: PointerEvent) => {
+      const dx = (m.clientX - startX) / box.width;
+      const dy = (m.clientY - startY) / box.height;
+      if (point === "p0") {
+        dispatchCommand(
+          updateAnnotationCommand(
+            annotId,
+            {
+              x: Math.max(0, Math.min(1, base.x + dx)),
+              y: Math.max(0, Math.min(1, base.y + dy)),
+            },
+            "Move annotation start",
+            `annot.${annotId}.p0`,
+          ),
+        );
+      } else {
+        dispatchCommand(
+          updateAnnotationCommand(
+            annotId,
+            {
+              x2: Math.max(0, Math.min(1, base.x2 + dx)),
+              y2: Math.max(0, Math.min(1, base.y2 + dy)),
+            },
+            "Move annotation end",
+            `annot.${annotId}.p1`,
+          ),
+        );
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const useDesktopWallpaper = async () => {
+    if (!isTauriRuntime()) {
+      setWallpaperNotice("Desktop wallpaper requires the native app.");
+      return;
+    }
+    try {
+      const info = await invokeCommand<DesktopWallpaperInfo>(
+        "get_desktop_wallpaper",
+      );
+      dispatchCommand(
+        updateFrameCommand(
+          { background: { kind: "image", path: info.path } },
+          "Use desktop wallpaper",
+        ),
+      );
+      setWallpaperNotice("Applied current desktop wallpaper.");
+    } catch (error) {
+      setWallpaperNotice(
+        error instanceof Error ? error.message : "Could not load wallpaper.",
+      );
+    }
+  };
+
+  const beginCropEdgeDrag = (edge: keyof SourceCrop, ev: PointerEvent) => {
+    const p = project();
+    const box = cropOverlayRef?.getBoundingClientRect();
+    if (!p || !box || box.width <= 0 || box.height <= 0) {
+      return;
+    }
+    ev.preventDefault();
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const startCrop: SourceCrop = {
+      left: p.frame.crop?.left ?? 0,
+      top: p.frame.crop?.top ?? 0,
+      right: p.frame.crop?.right ?? 0,
+      bottom: p.frame.crop?.bottom ?? 0,
+    };
+    const onMove = (m: PointerEvent) => {
+      const dx = (m.clientX - startX) / box.width;
+      const dy = (m.clientY - startY) / box.height;
+      let nextVal = startCrop[edge];
+      if (edge === "left") {
+        nextVal = startCrop.left + dx;
+      } else if (edge === "right") {
+        nextVal = startCrop.right - dx;
+      } else if (edge === "top") {
+        nextVal = startCrop.top + dy;
+      } else if (edge === "bottom") {
+        nextVal = startCrop.bottom - dy;
+      }
+      const clamped = Math.max(
+        0,
+        Math.min(0.45, Math.round(nextVal * 100) / 100),
+      );
+      dispatchCommand(
+        updateFrameCommand(
+          { crop: { ...startCrop, [edge]: clamped } },
+          `Crop ${edge}`,
+          `frame.crop.${edge}`,
+        ),
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  createEffect(() => {
+    const p = project();
+    if (!useWebGpuCanvas() || !webgpuCanvasRef || !p) {
+      return;
+    }
+    const base = resolveAspectDimensions(
+      p.frame.aspect_ratio,
+      sourceDims().width,
+      sourceDims().height,
+    );
+    const maxEdge = 1920;
+    const fit = Math.min(1, maxEdge / Math.max(1, base.width, base.height));
+    const nextW = Math.max(16, Math.round(base.width * fit));
+    const nextH = Math.max(16, Math.round(base.height * fit));
+    if (webgpuCanvasRef.width !== nextW || webgpuCanvasRef.height !== nextH) {
+      webgpuCanvasRef.width = nextW;
+      webgpuCanvasRef.height = nextH;
+      if (previewController) {
+        void previewController.seekToUs(currentTimeUs());
+      }
+    }
+  });
 
   const activeFrameBgColor = createMemo(() => {
     const bg = project()?.frame.background;
@@ -567,6 +932,9 @@ export function EditorShell() {
           const upscaleMode = allowUpscale ? "fsr1_easu_rcas" : "catmull_rom";
           const frameCfg = p?.frame;
           const paddingPx = frameCfg?.padding_px ?? 0;
+          const paddingSides = frameCfg?.padding_sides ?? null;
+          const crop = frameCfg?.crop;
+          const deviceFrame = frameCfg?.device_frame ?? "none";
           const cornerRadiusPx = frameCfg?.corner_radius_px ?? 0;
           const shadow = frameCfg
             ? {
@@ -576,6 +944,164 @@ export function EditorShell() {
               }
             : undefined;
           const background = frameCfg?.background;
+          const activeMasks = activePrivacyMasksAtUs(p?.privacy_masks, tUs);
+          const activeAnnots = activeAnnotationsAtUs(p?.annotations, tUs);
+          const activeCallouts = activeAnnots.filter(
+            (a) => a.kind === "callout" && a.text.trim().length > 0,
+          );
+          const hudCfg = {
+            ...DEFAULT_SHORTCUT_HUD_SETTINGS,
+            ...p?.shortcut_hud,
+          };
+          const activeCaps = activeShortcutCapsAtUs(hudCfg, tUs);
+          const captionCfg = {
+            ...DEFAULT_CAPTION_SETTINGS,
+            ...p?.captions,
+          };
+          const activeCaptionState = activeCaptionAtUs(captionCfg, tUs);
+          const activeCaptionInput: CaptionBurnInInput | null =
+            activeCaptionState
+              ? {
+                  words: activeCaptionState.words,
+                  activeWordIndex: activeCaptionState.activeWordIndex,
+                  x: canvas.width * 0.5,
+                  y: resolveCaptionPositionY(
+                    captionCfg.position,
+                    canvas.height,
+                  ),
+                  maxWidth: canvas.width * 0.8,
+                  fontSizePx: Math.min(
+                    54,
+                    Math.max(
+                      14,
+                      captionCfg.font_size_px * (canvas.height / 720),
+                    ),
+                  ),
+                  style: normalizeCaptionStyle(captionCfg.style),
+                }
+              : null;
+          const wcCfg = {
+            ...DEFAULT_WEBCAM_SETTINGS,
+            ...p?.webcam,
+          };
+          if (
+            gpuRenderer &&
+            wcCfg.enabled &&
+            webcamVideoRef &&
+            webcamUrl() &&
+            webcamVideoRef.readyState >= 2
+          ) {
+            const targetSec = Math.max(
+              0,
+              tUs / 1_000_000 + (wcCfg.start_offset_ms || 0) / 1000,
+            );
+            if (Math.abs(webcamVideoRef.currentTime - targetSec) > 0.08) {
+              webcamVideoRef.currentTime = targetSec;
+            }
+            gpuRenderer.uploadWebcamSource(webcamVideoRef);
+          }
+          const hasCalloutTex =
+            activeCallouts.length > 0 ||
+            activeCaps.length > 0 ||
+            activeCaptionInput !== null;
+          if (gpuRenderer) {
+            if (!hasCalloutTex) {
+              gpuRenderer.clearOverlay();
+            } else {
+              const sampleForOverlay =
+                tracks && tracks.durationMs > 0
+                  ? sampleBakedMotionAtUs(tracks, tUs)
+                  : null;
+              const oZoom = sampleForOverlay
+                ? Math.max(1.0, sampleForOverlay.camZoom)
+                : 1.0;
+              const oCx = sampleForOverlay
+                ? sampleForOverlay.camCx / Math.max(1, dims.width)
+                : 0.5;
+              const oCy = sampleForOverlay
+                ? sampleForOverlay.camCy / Math.max(1, dims.height)
+                : 0.5;
+              const oU = computeCompositorUniforms(
+                dims.width,
+                dims.height,
+                Math.max(1, canvas.width),
+                Math.max(1, canvas.height),
+                oZoom,
+                oCx,
+                oCy,
+                true,
+                0,
+                paddingPx,
+                "catmull_rom",
+                0,
+                {
+                  paddingSides,
+                  crop,
+                  deviceFrame,
+                },
+              );
+              const invSx = 1 / Math.max(1e-6, oU[8]);
+              const invSy = 1 / Math.max(1e-6, oU[13]);
+              const tx = oU[10];
+              const ty = oU[14];
+              const effCrop = computeCroppedSourceRect(
+                dims.width,
+                dims.height,
+                crop,
+              );
+              const fontScale =
+                0.5 *
+                (oU[6] / Math.max(1, effCrop.width) +
+                  oU[7] / Math.max(1, effCrop.height));
+              const placements: Array<CalloutOverlayPlacement> =
+                activeCallouts.map((a) => {
+                  const p0x = (a.x * dims.width - tx) * invSx;
+                  const p0y = (a.y * dims.height - ty) * invSy;
+                  const p1x = (a.x2 * dims.width - tx) * invSx;
+                  const p1y = (a.y2 * dims.height - ty) * invSy;
+                  return {
+                    x: Math.min(p0x, p1x),
+                    y: Math.min(p0y, p1y),
+                    width: Math.abs(p1x - p0x),
+                    height: Math.abs(p1y - p0y),
+                    fontSizePx: (a.font_size_px || 22) * fontScale,
+                    color: a.color || "#FFFFFF",
+                    text: a.text,
+                  };
+                });
+              const badgePos = resolveShortcutBadgePositions(
+                hudCfg.position,
+                canvas.width,
+                canvas.height,
+              );
+              const badges: Array<ShortcutHudBadgeInput> = activeCaps.map(
+                (c) => ({
+                  label: c.event.label,
+                  x: badgePos.x,
+                  y: badgePos.y,
+                  fontSizePx: hudCfg.font_size_px,
+                  opacity: c.opacity,
+                }),
+              );
+              const ovlKey = `${canvas.width}x${canvas.height}|${JSON.stringify(placements)}|${JSON.stringify(badges)}|${JSON.stringify(activeCaptionInput)}`;
+              const rgba = rasterizeCalloutOverlayCanvas(
+                canvas.width,
+                canvas.height,
+                [oU[4], oU[5], oU[6], oU[7]],
+                placements,
+                badges,
+                activeCaptionInput,
+              );
+              if (rgba) {
+                gpuRenderer.setOverlayRgba(
+                  ovlKey,
+                  canvas.width,
+                  canvas.height,
+                  rgba,
+                );
+              }
+            }
+          }
 
           if (!tracks || tracks.durationMs <= 0) {
             return {
@@ -583,9 +1109,16 @@ export function EditorShell() {
               centerNormX: 0.5,
               centerNormY: 0.5,
               paddingPx,
+              paddingSides,
+              crop,
+              deviceFrame,
               cornerRadiusPx,
               shadow,
               background,
+              privacyMasks: activeMasks,
+              annotations: activeAnnots,
+              hasCalloutOverlayTex: hasCalloutTex,
+              webcam: wcCfg,
               isStatic: true,
               upscaleMode,
             };
@@ -620,6 +1153,12 @@ export function EditorShell() {
                 hotspotNormY: bmp.hotspotNormY,
                 uvRect: [0, 0, 1, 1],
                 isPremultiplied: true,
+                keepSizeConstantOnZoom:
+                  p?.cursor.keep_size_constant_on_zoom !== false,
+                swayRad: sample.cursorSwayRad,
+                velSrcX: sample.cursorVelX,
+                velSrcY: sample.cursorVelY,
+                motionBlurStrength: p?.cursor.motion_blur_strength ?? 0,
                 textureKey: bmp.key,
                 textureWidth: bmp.width,
                 textureHeight: bmp.height,
@@ -635,6 +1174,7 @@ export function EditorShell() {
                 paddingPx,
                 VECTOR_CURSOR_VIEWBOX_PX,
                 sample.cursorScale,
+                p?.cursor.keep_size_constant_on_zoom !== false,
               );
               const atlas = cursorAtlasWasm.getOrRasterizeAtlas(effPx);
               const slot = atlas.slots[activeShape.vectorKind];
@@ -648,6 +1188,12 @@ export function EditorShell() {
                 hotspotNormY: slot.hotspotNormY,
                 uvRect: slot.uvRect,
                 isPremultiplied: true,
+                keepSizeConstantOnZoom:
+                  p?.cursor.keep_size_constant_on_zoom !== false,
+                swayRad: sample.cursorSwayRad,
+                velSrcX: sample.cursorVelX,
+                velSrcY: sample.cursorVelY,
+                motionBlurStrength: p?.cursor.motion_blur_strength ?? 0,
                 textureKey: `vec:${atlas.bucketPx}`,
                 textureWidth: atlas.width,
                 textureHeight: atlas.height,
@@ -666,6 +1212,9 @@ export function EditorShell() {
                 p.cursor.ripple.radius * sample.rippleProgress,
               ),
               alpha: sample.rippleAlpha,
+              style: p.cursor.ripple.style ?? "ripple",
+              color: p.cursor.ripple.color ?? "#FFFFFF",
+              progress: sample.rippleProgress,
             };
           }
 
@@ -674,11 +1223,18 @@ export function EditorShell() {
             centerNormX: sample.camCx / Math.max(1, dims.width),
             centerNormY: sample.camCy / Math.max(1, dims.height),
             paddingPx,
+            paddingSides,
+            crop,
+            deviceFrame,
             cornerRadiusPx,
             shadow,
             background,
             cursor,
             ripple,
+            privacyMasks: activeMasks,
+            annotations: activeAnnots,
+            hasCalloutOverlayTex: hasCalloutTex,
+            webcam: wcCfg,
             isStatic: staticHold,
             upscaleMode,
           };
@@ -708,6 +1264,55 @@ export function EditorShell() {
     }
   };
 
+  const applyLoadedWorkspace = async (
+    ws: EditorProjectWorkspace,
+    gen: number,
+  ) => {
+    history.reset();
+    history.markSaved();
+    setWorkspace(ws);
+    setProject(ws.project);
+    setTelemetryTimeline(null);
+    setWaveforms([]);
+    setWebcamUrl(ws.webcam_url ?? null);
+    setCursorBitmapUrls({});
+    decodedCursorBitmaps.clear();
+    setSelection({ kind: "clip" });
+    setSaveStatus("saved");
+    setSaveError(null);
+    setHistoryTick((t) => t + 1);
+    if (tauri) {
+      void invokeCommand<TelemetryDebugSession>(
+        "load_telemetry_debug_session",
+        { folder: ws.recording_folder },
+      )
+        .then((session) => {
+          if (
+            gen === loadGeneration &&
+            workspace()?.recording_folder === ws.recording_folder
+          ) {
+            setTelemetryTimeline(session.timeline ?? null);
+            setCursorBitmapUrls(session.cursor_bitmap_urls ?? {});
+          }
+        })
+        .catch(() => {});
+      void invokeCommand<Array<AudioWaveformPeaks>>("load_audio_waveforms", {
+        recordingFolder: ws.recording_folder,
+        bucketCount: 600,
+      })
+        .then((peaks) => {
+          if (
+            gen === loadGeneration &&
+            workspace()?.recording_folder === ws.recording_folder
+          ) {
+            setWaveforms(peaks);
+          }
+        })
+        .catch(() => {});
+      await attachWebCodecsPipeline(ws.recording_folder, false, gen);
+    }
+  };
+
   const loadRecordingProject = async (recordingFolder: string) => {
     const gen = ++loadGeneration;
     await autosaver.flushNow();
@@ -730,34 +1335,7 @@ export function EditorShell() {
       if (gen !== loadGeneration) {
         return;
       }
-      history.reset();
-      history.markSaved();
-      setWorkspace(ws);
-      setProject(ws.project);
-      setTelemetryTimeline(null);
-      setCursorBitmapUrls({});
-      decodedCursorBitmaps.clear();
-      setSelection({ kind: "clip" });
-      setSaveStatus("saved");
-      setSaveError(null);
-      setHistoryTick((t) => t + 1);
-      if (tauri) {
-        void invokeCommand<TelemetryDebugSession>(
-          "load_telemetry_debug_session",
-          { folder: ws.recording_folder },
-        )
-          .then((session) => {
-            if (
-              gen === loadGeneration &&
-              workspace()?.recording_folder === ws.recording_folder
-            ) {
-              setTelemetryTimeline(session.timeline ?? null);
-              setCursorBitmapUrls(session.cursor_bitmap_urls ?? {});
-            }
-          })
-          .catch(() => {});
-      }
-      await attachWebCodecsPipeline(ws.recording_folder, false, gen);
+      await applyLoadedWorkspace(ws, gen);
     } catch (error) {
       if (gen === loadGeneration) {
         setErrorMsg(String(error));
@@ -769,6 +1347,273 @@ export function EditorShell() {
     }
   };
 
+  const refreshLibraryProjects = async () => {
+    if (!tauri) {
+      setLibraryProjects((prev) =>
+        prev.length > 0 ? prev : createSyntheticLibraryProjects(),
+      );
+      return;
+    }
+    setLibraryBusy(true);
+    try {
+      const [items, recs] = await Promise.all([
+        invokeCommand<Array<ProjectSummary>>("list_library_projects"),
+        invokeCommand<Array<RecordingFolderSummary>>("list_recordings"),
+      ]);
+      setLibraryProjects(items);
+      setRecordings(recs);
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const openLibraryModal = () => {
+    setLibraryNotice(null);
+    setShowLibraryModal(true);
+    void refreshLibraryProjects();
+  };
+
+  const openLibraryItem = async (item: ProjectSummary) => {
+    if (item.recording_missing) {
+      setLibraryNotice(
+        "Relink this project to a valid recording folder first.",
+      );
+      return;
+    }
+    if (!tauri) {
+      setShowLibraryModal(false);
+      setLibraryNotice(null);
+      return;
+    }
+    const gen = ++loadGeneration;
+    await autosaver.flushNow();
+    if (gen !== loadGeneration) {
+      return;
+    }
+    disposePreviewEngine();
+    setLoading(true);
+    setLibraryBusy(true);
+    setErrorMsg(null);
+    setIsPlaying(false);
+    setCurrentTimeUs(0);
+    lastFullBakeKey = "";
+    setBakedTracks(null);
+    try {
+      const ws = item.project_path
+        ? await invokeCommand<EditorProjectWorkspace>("load_project_by_path", {
+            projectPath: item.project_path,
+          })
+        : await invokeCommand<EditorProjectWorkspace>("load_editor_project", {
+            recordingFolder: item.recording_path,
+          });
+      if (gen !== loadGeneration) {
+        return;
+      }
+      await applyLoadedWorkspace(ws, gen);
+      setShowLibraryModal(false);
+      setLibraryNotice(null);
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+      if (gen === loadGeneration) {
+        setLoading(false);
+      }
+    }
+  };
+
+  const duplicateLibraryProject = async (item: ProjectSummary) => {
+    if (!tauri) {
+      const copy: ProjectSummary = {
+        ...item,
+        project_path: `${item.project_path}.copy.${Date.now()}`,
+        name: `${item.name}_copy`,
+        modified_ms: Date.now(),
+      };
+      setLibraryProjects((prev) => [copy, ...prev]);
+      setLibraryNotice(`Duplicated ${item.name} (preview).`);
+      return;
+    }
+    setLibraryBusy(true);
+    try {
+      const created = await invokeCommand<ProjectSummary>(
+        "duplicate_editor_project",
+        { projectPath: item.project_path },
+      );
+      setLibraryNotice(`Duplicated as ${created.name}.`);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const renameLibraryProject = async (
+    item: ProjectSummary,
+    newName: string,
+  ) => {
+    if (!tauri) {
+      setLibraryProjects((prev) =>
+        prev.map((p) =>
+          p.project_path === item.project_path
+            ? { ...p, name: newName, modified_ms: Date.now() }
+            : p,
+        ),
+      );
+      setLibraryNotice(`Renamed to ${newName} (preview).`);
+      return;
+    }
+    setLibraryBusy(true);
+    try {
+      const renamed = await invokeCommand<ProjectSummary>(
+        "rename_editor_project",
+        { projectPath: item.project_path, newName },
+      );
+      const curWs = workspace();
+      if (curWs && curWs.project_path === item.project_path) {
+        setWorkspace({ ...curWs, project_path: renamed.project_path });
+      }
+      setLibraryNotice(`Renamed to ${renamed.name}.`);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const deleteLibraryProject = async (item: ProjectSummary) => {
+    if (!tauri) {
+      setLibraryProjects((prev) =>
+        prev.filter((p) => p.project_path !== item.project_path),
+      );
+      setLibraryNotice(`Deleted project ${item.name} (preview).`);
+      return;
+    }
+    setLibraryBusy(true);
+    try {
+      await invokeCommand("delete_editor_project", {
+        projectPath: item.project_path,
+      });
+      setLibraryNotice(`Deleted project ${item.name}. Recording preserved.`);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const relinkLibraryProject = async (
+    item: ProjectSummary,
+    recordingFolder: string,
+  ) => {
+    if (!tauri) {
+      setLibraryProjects((prev) =>
+        prev.map((p) =>
+          p.project_path === item.project_path
+            ? {
+                ...p,
+                recording_path: recordingFolder,
+                recording_missing: false,
+              }
+            : p,
+        ),
+      );
+      setLibraryNotice(`Relinked ${item.name} (preview).`);
+      return;
+    }
+    setLibraryBusy(true);
+    try {
+      await invokeCommand("relink_editor_project", {
+        projectPath: item.project_path,
+        recordingFolder,
+      });
+      setLibraryNotice(`Relinked ${item.name}.`);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const importExternalVideoFile = async (file: File) => {
+    if (!tauri) {
+      const stem = file.name.replace(/\.[^.]+$/, "") || "imported_clip";
+      setLibraryProjects((prev) => [
+        {
+          project_path: `synthetic://projects/imp_${Date.now()}.project.json`,
+          recording_path: `synthetic://imp_${stem}`,
+          name: stem,
+          edit_count: 1,
+          zoom_segment_count: 0,
+          modified_ms: Date.now(),
+          duration_us: 30_000_000,
+          width: 1920,
+          height: 1080,
+          recording_missing: false,
+          imported: true,
+          thumbnail_url: null,
+        },
+        ...prev,
+      ]);
+      setLibraryNotice(`Imported ${file.name} (preview).`);
+      return;
+    }
+    const gen = ++loadGeneration;
+    setLibraryBusy(true);
+    setLibraryNotice(`Importing ${file.name}...`);
+    try {
+      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+      const ws = await invokeCommand<EditorProjectWorkspace>(
+        "import_external_video_bytes",
+        { fileName: file.name, bytes },
+      );
+      if (gen !== loadGeneration) {
+        return;
+      }
+      await applyLoadedWorkspace(ws, gen);
+      setShowLibraryModal(false);
+      setLibraryNotice(null);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const importExternalVideoPath = async (sourcePath: string) => {
+    if (!tauri) {
+      setLibraryNotice("Path import requires the desktop app runtime.");
+      return;
+    }
+    const gen = ++loadGeneration;
+    setLibraryBusy(true);
+    setLibraryNotice("Importing video...");
+    try {
+      const ws = await invokeCommand<EditorProjectWorkspace>(
+        "import_external_video",
+        { sourcePath },
+      );
+      if (gen !== loadGeneration) {
+        return;
+      }
+      await applyLoadedWorkspace(ws, gen);
+      setShowLibraryModal(false);
+      setLibraryNotice(null);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
   const initializeWorkspace = async (initialFolder: string | null) => {
     if (!tauri) {
       const demo = createSyntheticEditorWorkspace();
@@ -776,6 +1621,7 @@ export function EditorShell() {
       history.markSaved();
       setWorkspace(demo);
       setProject(demo.project);
+      setWaveforms([synthesizeFallbackWaveform(demo.duration_us, 120)]);
       setRecordings([
         {
           folder: demo.recording_folder,
@@ -1052,9 +1898,13 @@ export function EditorShell() {
     syntheticLastPerfMs = performance.now();
 
     const tick = (nowMs: number) => {
+      const rate = effectiveSpeedRateAtUs(
+        project()?.speed_segments ?? [],
+        currentTimeUs(),
+      );
       const dtUs = Math.max(
         0,
-        Math.round((nowMs - syntheticLastPerfMs) * 1000),
+        Math.round((nowMs - syntheticLastPerfMs) * 1000 * rate),
       );
       syntheticLastPerfMs = nowMs;
       const curEdits = project()?.edits ?? [];
@@ -1156,6 +2006,246 @@ export function EditorShell() {
       }),
     );
     setSelection({ kind: "zoom_segment", id });
+  };
+
+  const addSpeedSegmentAtPlayhead = () => {
+    const total = durationUs();
+    const startUs = Math.min(currentTimeUs(), Math.max(0, total - 1_000_000));
+    const endUs = Math.min(total, startUs + 2_000_000);
+    const id = `spd-${Date.now()}`;
+    dispatchCommand(
+      addSpeedSegmentCommand({
+        id,
+        start_us: startUs,
+        end_us: Math.max(startUs + 250_000, endUs),
+        rate: 2.0,
+      }),
+    );
+    setSelection({ kind: "speed_segment", id });
+  };
+
+  const splitAtPlayhead = () => {
+    const p = project();
+    if (!p) {
+      return;
+    }
+    const next = splitEditAtPlayhead(p.edits, currentTimeUs(), durationUs());
+    if (next) {
+      dispatchCommand(updateEditsCommand("Split clip", next));
+    }
+  };
+
+  const detectAudioSilences = async (options: {
+    thresholdDb: number;
+    minSilenceMs: number;
+    paddingMs: number;
+  }): Promise<Array<SilenceRange>> => {
+    const ws = workspace();
+    if (!ws) {
+      return [];
+    }
+    if (!tauri) {
+      const dur = durationUs();
+      return [
+        {
+          start_us: Math.round(dur * 0.42),
+          end_us: Math.round(dur * 0.52),
+        },
+      ];
+    }
+    return invokeCommand<Array<SilenceRange>>("detect_audio_silences", {
+      recordingFolder: ws.recording_folder,
+      thresholdDb: options.thresholdDb,
+      minSilenceMs: options.minSilenceMs,
+      paddingMs: options.paddingMs,
+    });
+  };
+
+  const applySilenceCuts = (ranges: ReadonlyArray<SilenceRange>) => {
+    const p = project();
+    if (!p) {
+      return;
+    }
+    const next = cutSilencesFromEdits(p.edits, ranges, durationUs());
+    if (next) {
+      dispatchCommand(updateEditsCommand("Remove silences", next));
+    }
+  };
+
+  const refreshCaptionModels = async () => {
+    if (!tauri) {
+      return;
+    }
+    try {
+      const res = await invokeCommand<CaptionModelsResponse>(
+        "list_caption_models",
+      );
+      setCaptionModels(res);
+    } catch {
+      /* optional offline lookup */
+    }
+  };
+
+  const downloadCaptionModel = async (modelId: string) => {
+    if (!tauri) {
+      setCaptionStatusNote("Model download requires the desktop app runtime.");
+      return;
+    }
+    setCaptionBusyAction("download");
+    setCaptionStatusNote(`Downloading ${modelId}...`);
+    try {
+      const res = await invokeCommand<CaptionModelsResponse>(
+        "download_caption_model",
+        { modelId },
+      );
+      setCaptionModels(res);
+      setCaptionStatusNote(`Model ${modelId} is ready locally.`);
+    } catch (error) {
+      setCaptionStatusNote(String(error));
+    } finally {
+      setCaptionBusyAction(null);
+    }
+  };
+
+  const transcribeCaptions = async (
+    modelId: string,
+  ): Promise<OfflineTranscriptionResult | null> => {
+    const ws = workspace();
+    if (!ws) {
+      return null;
+    }
+    if (!tauri) {
+      setCaptionStatusNote(
+        "Browser preview loaded sample word-level captions.",
+      );
+      return null;
+    }
+    setCaptionBusyAction("transcribe");
+    setCaptionStatusNote("Transcribing audio locally...");
+    try {
+      const res = await invokeCommand<OfflineTranscriptionResult>(
+        "transcribe_recording_captions",
+        {
+          recordingFolder: ws.recording_folder,
+          modelId,
+        },
+      );
+      dispatchCommand(
+        updateCaptionsCommand(
+          {
+            enabled: res.segments.length > 0,
+            model_id: modelId,
+            segments: res.segments,
+          },
+          "Transcribe captions",
+        ),
+      );
+      setCaptionStatusNote(
+        res.note ??
+          `Transcribed ${res.segments.length} cues via ${res.engine}.`,
+      );
+      return res;
+    } catch (error) {
+      setCaptionStatusNote(String(error));
+      return null;
+    } finally {
+      setCaptionBusyAction(null);
+    }
+  };
+
+  const exportCaptionsFile = async (format: "srt" | "vtt") => {
+    const ws = workspace();
+    const p = project();
+    if (!ws || !p) {
+      return;
+    }
+    if (!tauri) {
+      throw new Error("desktop export unavailable");
+    }
+    const path = await invokeCommand<string>("export_captions_file", {
+      recordingFolder: ws.recording_folder,
+      format,
+      segments: p.captions?.segments ?? [],
+    });
+    setCaptionStatusNote(`Saved ${path}`);
+  };
+
+  const cutCaptionPhrase = (seg: CaptionSegment) => {
+    const p = project();
+    if (!p) {
+      return;
+    }
+    const next = cutRangeFromEdits(
+      p.edits,
+      seg.start_us,
+      seg.end_us,
+      durationUs(),
+    );
+    if (next) {
+      dispatchCommand(updateEditsCommand("Cut caption phrase", next));
+    }
+  };
+
+  const addPrivacyMaskAtPlayhead = () => {
+    const id = `msk-${Date.now()}`;
+    const mask = createDefaultPrivacyMask(id, currentTimeUs(), durationUs());
+    dispatchCommand(addPrivacyMaskCommand(mask));
+    setSelection({ kind: "privacy_mask", id });
+  };
+
+  const addAnnotationAtPlayhead = () => {
+    const id = `ann-${Date.now()}`;
+    const annot = createDefaultAnnotation(id, currentTimeUs(), durationUs());
+    dispatchCommand(addAnnotationCommand(annot));
+    setSelection({ kind: "annotation", id });
+  };
+
+  const duplicateZoomSegment = (id: string) => {
+    const p = project();
+    const seg = p?.zoom.segments.find((s) => s.id === id);
+    if (!seg) {
+      return;
+    }
+    const dur = Math.max(250_000, seg.end_us - seg.start_us);
+    const startUs = Math.min(
+      seg.end_us + 100_000,
+      Math.max(0, durationUs() - dur),
+    );
+    const nextId = `seg-manual-${Date.now()}`;
+    dispatchCommand(
+      addZoomSegmentCommand({
+        ...structuredClone(seg),
+        id: nextId,
+        origin: "manual",
+        edited: true,
+        start_us: startUs,
+        end_us: Math.min(durationUs(), startUs + dur),
+      }),
+    );
+    setSelection({ kind: "zoom_segment", id: nextId });
+  };
+
+  const duplicateAnnotation = (id: string) => {
+    const p = project();
+    const annot = (p?.annotations ?? []).find((a) => a.id === id);
+    if (!annot) {
+      return;
+    }
+    const dur = Math.max(250_000, annot.end_us - annot.start_us);
+    const startUs = Math.min(
+      annot.end_us + 100_000,
+      Math.max(0, durationUs() - dur),
+    );
+    const nextId = `ann-${Date.now()}`;
+    dispatchCommand(
+      addAnnotationCommand({
+        ...structuredClone(annot),
+        id: nextId,
+        start_us: startUs,
+        end_us: Math.min(durationUs(), startUs + dur),
+      }),
+    );
+    setSelection({ kind: "annotation", id: nextId });
   };
 
   const stopSyntheticExport = () => {
@@ -1355,6 +2445,17 @@ export function EditorShell() {
   });
 
   createEffect(() => {
+    const rate = effectiveSpeedRateAtUs(
+      project()?.speed_segments ?? [],
+      currentTimeUs(),
+    );
+    if (videoRef && Math.abs(videoRef.playbackRate - rate) > 0.01) {
+      videoRef.playbackRate = rate;
+    }
+    audioEngine.setPlaybackRate(rate);
+  });
+
+  createEffect(() => {
     void gpuRendererTick();
     const bg = project()?.frame.background;
     if (!gpuRenderer) {
@@ -1408,6 +2509,11 @@ export function EditorShell() {
       allowUp: p?.zoom.auto.allow_upscaling ?? false,
       frame: p?.frame ?? null,
       cursor: p?.cursor ?? null,
+      masks: p?.privacy_masks ?? [],
+      annots: p?.annotations ?? [],
+      webcam: p?.webcam ?? null,
+      hud: p?.shortcut_hud ?? null,
+      captions: p?.captions ?? null,
     });
   });
 
@@ -1452,6 +2558,7 @@ export function EditorShell() {
 
     const params = new URLSearchParams(window.location.search);
     void initializeWorkspace(params.get("folder"));
+    void refreshCaptionModels();
 
     const unlisteners: Array<() => void> = [];
     if (tauri) {
@@ -1496,7 +2603,7 @@ export function EditorShell() {
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showExportDialog()) {
+      if (showExportDialog() || showLibraryModal()) {
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
@@ -1533,6 +2640,11 @@ export function EditorShell() {
         setShowExportDialog(true);
         return;
       }
+      if (key === "o") {
+        e.preventDefault();
+        openLibraryModal();
+        return;
+      }
     };
 
     const onBeforeUnload = () => {
@@ -1550,6 +2662,10 @@ export function EditorShell() {
       }
       void flushSave();
       autosaver.cancel();
+      if (webcamObjectUrl) {
+        URL.revokeObjectURL(webcamObjectUrl);
+        webcamObjectUrl = null;
+      }
       stopSyntheticExport();
       disposePreviewEngine();
       audioEngine.dispose();
@@ -1566,11 +2682,59 @@ export function EditorShell() {
     });
   });
 
+  const [themePref, setThemePref] = createSignal<ThemePreference>("system");
+  const zoomMarkTimestampsUs = createMemo(() => {
+    const tl = telemetryTimeline();
+    if (!tl) {
+      return [];
+    }
+    return tl.markers
+      .filter((m) => m.marker.kind === "zoom_mark")
+      .map((m) => m.t_us);
+  });
+
+  const cycleTheme = async () => {
+    const next = cycleThemePreference(themePref());
+    setThemePref(next);
+    applyThemePreference(next);
+    if (!isTauriRuntime()) {
+      return;
+    }
+    try {
+      const current = await invokeCommand<SettingsResponse>("get_settings");
+      await invokeCommand("update_settings", {
+        next: { ...current.settings, theme: next },
+      });
+    } catch {
+      /* best-effort theme persist */
+    }
+  };
+
+  onMount(() => {
+    if (isTauriRuntime()) {
+      void invokeCommand<SettingsResponse>("get_settings")
+        .then((res) => {
+          const pref = res.settings.theme ?? "system";
+          setThemePref(pref);
+          applyThemePreference(pref);
+        })
+        .catch(() => {});
+    }
+  });
+
   return (
     <main class="editor-shell">
       <header class="editor-toolbar glass-surface">
         <div class="editor-toolbar__left">
           <h1 class="editor-toolbar__title">Acuta</h1>
+          <button
+            type="button"
+            class="bar-chip"
+            title="Open Project Library (Ctrl+O)"
+            onClick={openLibraryModal}
+          >
+            Library
+          </button>
           <Show when={recordings().length > 0}>
             <select
               class="debug-viewer__select"
@@ -1648,6 +2812,15 @@ export function EditorShell() {
             onClick={openCaptureBar}
           >
             Recorder
+          </button>
+          <button
+            type="button"
+            class="bar-chip"
+            title="Cycle theme (System / Dark / Light)"
+            aria-label={`Theme: ${formatThemeLabel(themePref())}`}
+            onClick={() => void cycleTheme()}
+          >
+            {formatThemeLabel(themePref())}
           </button>
           <button
             type="button"
@@ -1838,20 +3011,244 @@ export function EditorShell() {
                       aria-label="WebGPU compositor preview canvas"
                     />
                   </Show>
+                  <Show when={webcamUrl()}>
+                    {(url) => (
+                      <video
+                        ref={webcamVideoRef}
+                        src={url()}
+                        class="hidden-webcam-source"
+                        muted
+                        playsinline
+                        preload="auto"
+                      />
+                    )}
+                  </Show>
+                  <Show when={selection().kind === "webcam" && project()}>
+                    {(p) => {
+                      const wc = () => ({
+                        ...DEFAULT_WEBCAM_SETTINGS,
+                        ...p().webcam,
+                      });
+                      return (
+                        <div
+                          ref={webcamDragRef}
+                          class="preview-overlay-handles"
+                          aria-label="Webcam position handle"
+                        >
+                          <button
+                            type="button"
+                            class="preview-webcam-handle"
+                            aria-label="Drag webcam PiP position"
+                            style={{
+                              left: `${wc().pos_x * 100}%`,
+                              top: `${wc().pos_y * 100}%`,
+                            }}
+                            onPointerDown={beginWebcamDrag}
+                          >
+                            PiP
+                          </button>
+                        </div>
+                      );
+                    }}
+                  </Show>
+                  <Show when={cropEditMode() && project()}>
+                    {(p) => {
+                      const crop = () =>
+                        p().frame.crop ?? {
+                          left: 0,
+                          top: 0,
+                          right: 0,
+                          bottom: 0,
+                        };
+                      const rect = () =>
+                        computeCroppedSourceRect(
+                          sourceDims().width,
+                          sourceDims().height,
+                          crop(),
+                        );
+                      return (
+                        <div
+                          ref={cropOverlayRef}
+                          class="crop-overlay"
+                          aria-label="Interactive source crop overlay"
+                        >
+                          <div
+                            class="crop-overlay__box"
+                            style={{
+                              left: `${crop().left * 100}%`,
+                              top: `${crop().top * 100}%`,
+                              right: `${crop().right * 100}%`,
+                              bottom: `${crop().bottom * 100}%`,
+                            }}
+                          >
+                            <span class="crop-overlay__badge tabular-nums">
+                              {rect().width}&times;{rect().height} px
+                            </span>
+                            <button
+                              type="button"
+                              class="crop-overlay__handle crop-overlay__handle--left"
+                              aria-label="Adjust crop left edge"
+                              onPointerDown={(e) =>
+                                beginCropEdgeDrag("left", e)
+                              }
+                            />
+                            <button
+                              type="button"
+                              class="crop-overlay__handle crop-overlay__handle--right"
+                              aria-label="Adjust crop right edge"
+                              onPointerDown={(e) =>
+                                beginCropEdgeDrag("right", e)
+                              }
+                            />
+                            <button
+                              type="button"
+                              class="crop-overlay__handle crop-overlay__handle--top"
+                              aria-label="Adjust crop top edge"
+                              onPointerDown={(e) => beginCropEdgeDrag("top", e)}
+                            />
+                            <button
+                              type="button"
+                              class="crop-overlay__handle crop-overlay__handle--bottom"
+                              aria-label="Adjust crop bottom edge"
+                              onPointerDown={(e) =>
+                                beginCropEdgeDrag("bottom", e)
+                              }
+                            />
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </Show>
+                  <Show
+                    when={
+                      !cropEditMode() &&
+                      project() &&
+                      (selection().kind === "privacy_mask" ||
+                        selection().kind === "annotation")
+                    }
+                  >
+                    <div
+                      ref={overlayHandleRef}
+                      class="preview-overlay-handles"
+                      aria-label="Interactive overlay editor"
+                    >
+                      <Show when={selection().kind === "privacy_mask"}>
+                        {(() => {
+                          const id = () =>
+                            (
+                              selection() as {
+                                kind: "privacy_mask";
+                                id: string;
+                              }
+                            ).id;
+                          const mask = () =>
+                            (project()?.privacy_masks ?? []).find(
+                              (m) => m.id === id(),
+                            );
+                          return (
+                            <Show when={mask()}>
+                              {(m) => (
+                                <div
+                                  class="preview-mask-handle"
+                                  style={{
+                                    left: `${m().x * 100}%`,
+                                    top: `${m().y * 100}%`,
+                                    width: `${m().width * 100}%`,
+                                    height: `${m().height * 100}%`,
+                                  }}
+                                  onPointerDown={(e) =>
+                                    beginPrivacyMaskDrag(m().id, "move", e)
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    class="preview-mask-handle__corner"
+                                    aria-label="Resize privacy mask"
+                                    onPointerDown={(e) =>
+                                      beginPrivacyMaskDrag(m().id, "resize", e)
+                                    }
+                                  />
+                                </div>
+                              )}
+                            </Show>
+                          );
+                        })()}
+                      </Show>
+                      <Show when={selection().kind === "annotation"}>
+                        {(() => {
+                          const id = () =>
+                            (selection() as { kind: "annotation"; id: string })
+                              .id;
+                          const annot = () =>
+                            (project()?.annotations ?? []).find(
+                              (a) => a.id === id(),
+                            );
+                          return (
+                            <Show when={annot()}>
+                              {(a) => (
+                                <>
+                                  <button
+                                    type="button"
+                                    class="preview-annot-point"
+                                    aria-label="Move annotation start point"
+                                    style={{
+                                      left: `${a().x * 100}%`,
+                                      top: `${a().y * 100}%`,
+                                    }}
+                                    onPointerDown={(e) =>
+                                      beginAnnotationPointDrag(a().id, "p0", e)
+                                    }
+                                  />
+                                  <button
+                                    type="button"
+                                    class="preview-annot-point"
+                                    aria-label="Move annotation end point"
+                                    style={{
+                                      left: `${a().x2 * 100}%`,
+                                      top: `${a().y2 * 100}%`,
+                                    }}
+                                    onPointerDown={(e) =>
+                                      beginAnnotationPointDrag(a().id, "p1", e)
+                                    }
+                                  />
+                                </>
+                              )}
+                            </Show>
+                          );
+                        })()}
+                      </Show>
+                    </div>
+                  </Show>
                 </div>
               </div>
             </Show>
           </section>
 
           <Timeline
-            keyboardDisabled={showExportDialog()}
+            keyboardDisabled={showExportDialog() || showLibraryModal()}
             durationUs={durationUs()}
             frameRateHint={workspace()?.frame_rate_hint ?? 60}
             currentTimeUs={currentTimeUs()}
             isPlaying={isPlaying()}
             edits={project()?.edits ?? []}
             zoomSegments={project()?.zoom.segments ?? []}
+            speedSegments={project()?.speed_segments ?? []}
+            privacyMasks={project()?.privacy_masks ?? []}
+            annotations={project()?.annotations ?? []}
+            waveforms={waveforms()}
             clickTimestampsUs={workspace()?.click_timestamps_us ?? []}
+            zoomMarkTimestampsUs={zoomMarkTimestampsUs()}
+            shortcutCapTimestampsUs={(
+              project()?.shortcut_hud?.events ?? []
+            ).map((ev) => ev.t_us)}
+            captionRanges={
+              project()?.captions?.enabled
+                ? (project()?.captions?.segments ?? []).map((seg) => ({
+                    start_us: seg.start_us,
+                    end_us: seg.end_us,
+                  }))
+                : []
+            }
             losslessZoomLimit={losslessZoomLimit()}
             selection={selection()}
             onSelect={setSelection}
@@ -1861,6 +3258,45 @@ export function EditorShell() {
               dispatchCommand(updateEditsCommand(label, edits, mergeKey))
             }
             onAddZoomAtPlayhead={addManualZoomAtPlayhead}
+            onDuplicateZoomSegment={duplicateZoomSegment}
+            onAddSpeedAtPlayhead={addSpeedSegmentAtPlayhead}
+            onUpdateSpeedSegment={(id, patch, label) =>
+              dispatchCommand(updateSpeedSegmentCommand(id, patch, label))
+            }
+            onSplitAtPlayhead={splitAtPlayhead}
+            onDeleteSpeedSegment={(id) => {
+              dispatchCommand(removeSpeedSegmentCommand(id));
+              if (
+                selection().kind === "speed_segment" &&
+                (selection() as { kind: "speed_segment"; id: string }).id === id
+              ) {
+                setSelection({ kind: "clip" });
+              }
+            }}
+            onAddPrivacyMaskAtPlayhead={addPrivacyMaskAtPlayhead}
+            onUpdatePrivacyMask={(id, patch, label) =>
+              dispatchCommand(updatePrivacyMaskCommand(id, patch, label))
+            }
+            onDeletePrivacyMask={(id) => {
+              dispatchCommand(removePrivacyMaskCommand(id));
+              if (
+                selection().kind === "privacy_mask" &&
+                (selection() as { kind: "privacy_mask"; id: string }).id === id
+              ) {
+                setSelection({ kind: "clip" });
+              }
+            }}
+            onAddAnnotationAtPlayhead={addAnnotationAtPlayhead}
+            onDuplicateAnnotation={duplicateAnnotation}
+            onDeleteAnnotation={(id) => {
+              dispatchCommand(removeAnnotationCommand(id));
+              if (
+                selection().kind === "annotation" &&
+                (selection() as { kind: "annotation"; id: string }).id === id
+              ) {
+                setSelection({ kind: "clip" });
+              }
+            }}
             onUpdateZoomSegment={(id, patch, label, mergeKey) =>
               dispatchCommand(
                 updateZoomSegmentCommand(id, patch, label, mergeKey),
@@ -1889,6 +3325,25 @@ export function EditorShell() {
           onDispatch={dispatchCommand}
           onApplyAutoZoom={applyAutoZoomChange}
           onSelect={setSelection}
+          cropEditMode={cropEditMode()}
+          onToggleCropEditMode={() => setCropEditMode((v) => !v)}
+          onUseDesktopWallpaper={() => void useDesktopWallpaper()}
+          wallpaperNotice={wallpaperNotice()}
+          onDetectSilences={detectAudioSilences}
+          onCutSilences={applySilenceCuts}
+          hasWebcamVideo={Boolean(webcamUrl())}
+          onAttachWebcamFile={attachWebcamFile}
+          onClearWebcamVideo={clearWebcamVideo}
+          onSeek={seekToUs}
+          currentTimeUs={currentTimeUs()}
+          captionModels={captionModels()}
+          captionBusyAction={captionBusyAction()}
+          captionStatusNote={captionStatusNote()}
+          onDownloadCaptionModel={downloadCaptionModel}
+          onTranscribeCaptions={transcribeCaptions}
+          onExportCaptions={exportCaptionsFile}
+          onRefreshCaptionModels={refreshCaptionModels}
+          onCutCaptionPhrase={cutCaptionPhrase}
         />
       </div>
 
@@ -1911,6 +3366,24 @@ export function EditorShell() {
           onResetStatus={() => setExportStatus(createIdleExportStatus())}
         />
       </Show>
+
+      <ProjectLibraryModal
+        open={showLibraryModal()}
+        items={libraryProjects()}
+        recordings={recordings()}
+        activeProjectPath={workspace()?.project_path ?? null}
+        busy={libraryBusy()}
+        notice={libraryNotice()}
+        onClose={() => setShowLibraryModal(false)}
+        onRefresh={refreshLibraryProjects}
+        onOpenItem={openLibraryItem}
+        onDuplicate={duplicateLibraryProject}
+        onRename={renameLibraryProject}
+        onDelete={deleteLibraryProject}
+        onRelink={relinkLibraryProject}
+        onImportFile={importExternalVideoFile}
+        onImportPath={importExternalVideoPath}
+      />
     </main>
   );
 }

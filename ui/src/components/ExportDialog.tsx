@@ -6,7 +6,6 @@ import {
   createSignal,
   onCleanup,
 } from "solid-js";
-import { totalKeptDurationUs } from "../editorModel";
 import {
   DEFAULT_GIF_MAX_WIDTH,
   EXPORT_PRESETS,
@@ -25,12 +24,14 @@ import {
 } from "../exportModel";
 import type { ExportPresetId } from "../exportModel";
 import type { ExportJobStatus, ProjectFile } from "../ipc";
+import { computeSpeedAdjustedDurationUs } from "../speedModel";
 import { formatTimecodeUs } from "../telemetryDebugModel";
 import {
   assessExportResolutionPresets,
-  computeLosslessZoomLimit,
+  computeCroppedLosslessZoomLimit,
   exceedsLosslessZoom,
   getMaxProjectZoomScale,
+  resolveAspectDimensions,
 } from "../zoom";
 import { ExportIcon, StopIcon } from "./icons/Icons";
 
@@ -73,7 +74,11 @@ export function ExportDialog(props: ExportDialogProps) {
   );
 
   const keptDurationUs = createMemo(() => {
-    const kept = totalKeptDurationUs(props.project.edits);
+    const kept = computeSpeedAdjustedDurationUs(
+      props.project.edits,
+      props.project.speed_segments,
+      props.durationUs,
+    );
     return kept > 0 ? kept : props.durationUs;
   });
 
@@ -95,14 +100,19 @@ export function ExportDialog(props: ExportDialogProps) {
       resolutionOptions()[0],
   );
 
-  const effectiveDims = createMemo(() =>
-    resolveEffectiveOutputDimensions(
-      selectedPreset().id,
+  const effectiveDims = createMemo(() => {
+    const aspectDims = resolveAspectDimensions(
+      props.project.frame.aspect_ratio,
       props.project.export.resolution.width,
       props.project.export.resolution.height,
+    );
+    return resolveEffectiveOutputDimensions(
+      selectedPreset().id,
+      aspectDims.width,
+      aspectDims.height,
       selectedPreset().gifMaxWidth ?? DEFAULT_GIF_MAX_WIDTH,
-    ),
-  );
+    );
+  });
 
   const fpsOptions = createMemo(() =>
     getAvailableFpsOptions(selectedPreset().id, props.frameRateHint),
@@ -118,9 +128,10 @@ export function ExportDialog(props: ExportDialogProps) {
   });
 
   const effectiveZMax = createMemo(() =>
-    computeLosslessZoomLimit(
+    computeCroppedLosslessZoomLimit(
       props.sourceDims.width,
       props.sourceDims.height,
+      props.project.frame.crop,
       effectiveDims().width,
       effectiveDims().height,
     ),

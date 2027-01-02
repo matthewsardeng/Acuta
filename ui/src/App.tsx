@@ -1,10 +1,13 @@
-import { Match, Switch } from "solid-js";
+import { Match, Switch, onMount } from "solid-js";
 import "./App.css";
 import { CaptureBar } from "./components/CaptureBar";
 import { EditorShell } from "./components/EditorShell";
 import { RecordingPill } from "./components/RecordingPill";
 import { RegionOverlay } from "./components/RegionOverlay";
 import { TelemetryDebugViewer } from "./components/TelemetryDebugViewer";
+import { invokeCommand, isTauriRuntime } from "./ipc";
+import type { SettingsResponse } from "./ipc";
+import { applyThemePreference } from "./styles/theme";
 
 type AppView = "capture" | "region" | "pill" | "debug-viewer" | "editor";
 
@@ -28,6 +31,18 @@ function resolveView(): AppView {
 
 export function App() {
   const view = resolveView();
+
+  onMount(() => {
+    applyThemePreference("system");
+    if (!isTauriRuntime()) {
+      return;
+    }
+    void invokeCommand<SettingsResponse>("get_settings")
+      .then((res) => {
+        applyThemePreference(res.settings.theme ?? "system");
+      })
+      .catch(() => {});
+  });
 
   return (
     <Switch fallback={<CaptureBar />}>

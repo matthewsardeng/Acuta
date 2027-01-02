@@ -4,8 +4,18 @@ import {
   PRELUDE_WEB_WGSL,
 } from "virtual:recorder-shaders";
 import { VECTOR_CURSOR_VIEWBOX_PX } from "./cursorAtlas";
-import type { FrameBackground } from "./ipc";
+import type {
+  AnnotationItem,
+  DeviceFrameKind,
+  FrameBackground,
+  PaddingSides,
+  PrivacyMask,
+  SourceCrop,
+  WebcamSettings,
+} from "./ipc";
+import { computeWebcamPipRect } from "./webcamShortcutModel";
 import type { BakedMotionTracks } from "./motionCoreWasm";
+import { computeCroppedSourceRect } from "./zoom";
 
 interface GpuTextureViewLike {
   readonly label?: string;
@@ -92,9 +102,415 @@ const GPU_TEX_RENDER_ATTACHMENT = 0x10;
 const GPU_BUF_UNIFORM = 0x40;
 const GPU_BUF_COPY_DST = 0x08;
 
-export const COMPOSITOR_UNIFORMS_BYTE_SIZE = 256;
+export const COMPOSITOR_UNIFORMS_BYTE_SIZE = 752;
 export const DEFAULT_RCAS_SHARPNESS = 0.35;
 export const ONE_TO_ONE_EPSILON = 1e-4;
+export const MAX_COMPOSITOR_MASKS = 4;
+export const MAX_COMPOSITOR_ANNOTATIONS = 4;
+
+import type { CaptionBurnInInput } from "./captionModel";
+
+export type { CaptionBurnInInput };
+
+export interface CalloutOverlayPlacement {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSizePx: number;
+  color: string;
+  text: string;
+}
+
+export interface ShortcutHudBadgeInput {
+  label: string;
+  x: number;
+  y: number;
+  fontSizePx: number;
+  opacity: number;
+}
+
+export function webcamShapeToFloat(
+  shape: WebcamSettings["shape"] | undefined,
+): number {
+  switch (shape) {
+    case "circle":
+      return 1.0;
+    case "rounded_rect":
+      return 2.0;
+    case "square":
+      return 3.0;
+    default:
+      return 0.0;
+  }
+}
+
+export function privacyMaskKindToFloat(
+  kind: PrivacyMask["kind"] | undefined,
+): number {
+  switch (kind) {
+    case "pixelate":
+      return 1.0;
+    case "blur":
+      return 2.0;
+    case "solid":
+      return 3.0;
+    default:
+      return 0.0;
+  }
+}
+
+export function annotationKindToFloat(
+  kind: AnnotationItem["kind"] | undefined,
+): number {
+  switch (kind) {
+    case "arrow":
+      return 1.0;
+    case "box":
+      return 2.0;
+    case "callout":
+      return 3.0;
+    default:
+      return 0.0;
+  }
+}
+
+export function rasterizeCalloutOverlayCanvas(
+  outW: number,
+  outH: number,
+  contentRect: readonly [number, number, number, number],
+  placements: ReadonlyArray<CalloutOverlayPlacement>,
+  shortcutBadges: ReadonlyArray<ShortcutHudBadgeInput> = [],
+  caption: CaptionBurnInInput | null = null,
+): Uint8Array | null {
+  const w = Math.max(1, Math.round(outW));
+  const h = Math.max(1, Math.round(outH));
+  const active = placements.filter(
+    (p) => p.text.trim().length > 0 && p.width > 4 && p.height > 4,
+  );
+  const activeBadges = shortcutBadges.filter(
+    (b) => b.label.trim().length > 0 && b.opacity > 0.01,
+  );
+  const hasCaption =
+    caption !== null && caption.words.some((word) => word.trim().length > 0);
+  if (active.length === 0 && activeBadges.length === 0 && !hasCaption) {
+    return null;
+  }
+  const canvas =
+    typeof OffscreenCanvas !== "undefined"
+      ? new OffscreenCanvas(w, h)
+      : typeof document !== "undefined"
+        ? Object.assign(document.createElement("canvas"), {
+            width: w,
+            height: h,
+          })
+        : null;
+  if (!canvas) {
+    return null;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return null;
+  }
+  ctx.clearRect(0, 0, w, h);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(
+    contentRect[0],
+    contentRect[1],
+    Math.max(0, contentRect[2]),
+    Math.max(0, contentRect[3]),
+  );
+  ctx.clip();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  for (const p of active) {
+    const fontPx = Math.min(54, Math.max(10, Math.round(p.fontSizePx)));
+    const padX = Math.min(12, p.width * 0.14);
+    const maxW = Math.max(12, p.width - padX * 2);
+    ctx.font = `600 ${fontPx}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+    ctx.fillStyle = p.color || "#FFFFFF";
+
+    const words = p.text.trim().split(/\s+/);
+    const lines: Array<string> = [];
+    let cur = "";
+    for (const word of words) {
+      const candidate = cur ? `${cur} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxW || !cur) {
+        cur = candidate;
+      } else {
+        lines.push(cur);
+        cur = word;
+      }
+    }
+    if (cur) {
+      lines.push(cur);
+    }
+    const lineH = fontPx * 1.24;
+    const maxLines = Math.max(1, Math.floor((p.height - 8) / lineH));
+    const shown = lines.slice(0, maxLines);
+    const startY = p.y + p.height / 2 - ((shown.length - 1) * lineH) / 2;
+    for (let i = 0; i < shown.length; i += 1) {
+      ctx.fillText(shown[i], p.x + p.width / 2, startY + i * lineH, maxW);
+    }
+  }
+  ctx.restore();
+
+  for (const b of activeBadges) {
+    const tokens = b.label
+      .split("+")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) {
+      continue;
+    }
+    const fontPx = Math.min(36, Math.max(12, Math.round(b.fontSizePx)));
+    const keyH = fontPx * 1.9;
+    const keyPadX = fontPx * 0.62;
+    const keyGap = fontPx * 0.45;
+    const capPadX = fontPx * 0.5;
+    const capPadY = fontPx * 0.35;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, Math.max(0, b.opacity));
+    ctx.font = `600 ${fontPx}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const keyWidths = tokens.map((t) =>
+      Math.max(keyH, ctx.measureText(t).width + keyPadX * 2),
+    );
+    const totalW =
+      keyWidths.reduce((s, kw) => s + kw, 0) +
+      keyGap * Math.max(0, tokens.length - 1);
+    const capW = totalW + capPadX * 2;
+    const capH = keyH + capPadY * 2;
+    const cx = Math.min(
+      Math.max(capW / 2, w - capW / 2 - 8),
+      Math.max(capW / 2 + 8, b.x),
+    );
+    const cy = Math.min(
+      Math.max(capH / 2, h - capH / 2 - 8),
+      Math.max(capH / 2 + 8, b.y),
+    );
+    const capX = cx - capW / 2;
+    const capY = cy - capH / 2;
+    ctx.fillStyle = "rgba(17, 18, 20, 0.9)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(capX, capY, capW, capH, capH * 0.28);
+    ctx.fill();
+    ctx.stroke();
+
+    let curX = capX + capPadX;
+    const keyY = capY + capPadY;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const kw = keyWidths[i];
+      ctx.fillStyle = "#202126";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.68)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(curX, keyY, kw, keyH, keyH * 0.22);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillText(tokens[i], curX + kw / 2, keyY + keyH / 2);
+      curX += kw + keyGap;
+    }
+    ctx.restore();
+  }
+
+  if (caption && hasCaption) {
+    drawCaptionBurnIn(ctx, caption, w, h);
+  }
+
+  const img = ctx.getImageData(0, 0, w, h);
+  const data = img.data;
+  const premul = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a === 255) {
+      premul[i] = data[i];
+      premul[i + 1] = data[i + 1];
+      premul[i + 2] = data[i + 2];
+      premul[i + 3] = 255;
+    } else if (a > 0) {
+      const f = a / 255;
+      premul[i] = Math.round(data[i] * f);
+      premul[i + 1] = Math.round(data[i + 1] * f);
+      premul[i + 2] = Math.round(data[i + 2] * f);
+      premul[i + 3] = a;
+    }
+  }
+  return premul;
+}
+
+function drawCaptionBurnIn(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  cap: CaptionBurnInInput,
+  w: number,
+  h: number,
+): void {
+  const fontPx = Math.min(54, Math.max(12, Math.round(cap.fontSizePx)));
+  const wordGap = Math.max(fontPx * 0.34, 8);
+  const pillPadX = fontPx * 0.28;
+  const pillPadY = fontPx * 0.16;
+  const padX = fontPx * 0.82;
+  const padY = fontPx * 0.48;
+  const lineH = fontPx * 1.48;
+  const maxInnerW = Math.max(80, Math.min(cap.maxWidth - padX * 2, w - 32));
+
+  ctx.save();
+  ctx.font = `600 ${fontPx}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+
+  const lines: Array<Array<{ idx: number; text: string; width: number }>> = [];
+  let cur: Array<{ idx: number; text: string; width: number }> = [];
+  let curW = 0;
+  for (let i = 0; i < cap.words.length; i += 1) {
+    const text = cap.words[i].trim();
+    if (!text) {
+      continue;
+    }
+    const width = ctx.measureText(text).width;
+    const extra = cur.length === 0 ? width : wordGap + width;
+    if (cur.length > 0 && curW + extra > maxInnerW) {
+      lines.push(cur);
+      cur = [{ idx: i, text, width }];
+      curW = width;
+    } else {
+      cur.push({ idx: i, text, width });
+      curW += extra;
+    }
+  }
+  if (cur.length > 0) {
+    lines.push(cur);
+  }
+  if (lines.length === 0) {
+    ctx.restore();
+    return;
+  }
+
+  const lineWidths = lines.map(
+    (line) =>
+      line.reduce((s, item) => s + item.width, 0) +
+      wordGap * Math.max(0, line.length - 1),
+  );
+  const boxW = Math.max(...lineWidths) + padX * 2;
+  const boxH = lines.length * lineH - (lineH - fontPx) + padY * 2;
+  const cx = Math.min(
+    Math.max(boxW / 2, w - boxW / 2 - 12),
+    Math.max(boxW / 2 + 12, cap.x),
+  );
+  const cy = Math.min(
+    Math.max(boxH / 2, h - boxH / 2 - 12),
+    Math.max(boxH / 2 + 12, cap.y),
+  );
+  const boxX = cx - boxW / 2;
+  const boxY = cy - boxH / 2;
+
+  ctx.beginPath();
+  ctx.roundRect(
+    boxX,
+    boxY,
+    boxW,
+    boxH,
+    cap.style === "boxed" ? fontPx * 0.24 : fontPx * 0.42,
+  );
+  if (cap.style === "minimal") {
+    ctx.fillStyle = "rgba(17, 18, 20, 0.78)";
+    ctx.fill();
+  } else if (cap.style === "boxed") {
+    ctx.fillStyle = "rgba(17, 18, 20, 0.94)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = "rgba(17, 18, 20, 0.86)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+
+  for (let li = 0; li < lines.length; li += 1) {
+    const line = lines[li];
+    let wx = cx - lineWidths[li] / 2;
+    const wy = boxY + padY + li * lineH + fontPx / 2;
+    for (const word of line) {
+      const isActive = cap.activeWordIndex === word.idx;
+      if (cap.style === "highlight_word" && isActive) {
+        ctx.fillStyle = "#FFFFFF";
+        ctx.beginPath();
+        ctx.roundRect(
+          wx - pillPadX,
+          wy - fontPx / 2 - pillPadY,
+          word.width + pillPadX * 2,
+          fontPx + pillPadY * 2,
+          fontPx * 0.22,
+        );
+        ctx.fill();
+        ctx.fillStyle = "#111214";
+      } else if (cap.style === "highlight_word") {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.82)";
+      } else {
+        ctx.fillStyle = "#FFFFFF";
+      }
+      ctx.fillText(word.text, wx, wy);
+      if (cap.style === "boxed" && isActive) {
+        ctx.strokeStyle = "#FFFFFF";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(wx, wy + fontPx / 2 + 2);
+        ctx.lineTo(wx + word.width, wy + fontPx / 2 + 2);
+        ctx.stroke();
+      }
+      wx += word.width + wordGap;
+    }
+  }
+  ctx.restore();
+}
+
+export function deviceFrameKindToFloat(
+  kind: DeviceFrameKind | undefined,
+): number {
+  switch (kind) {
+    case "window_dark":
+      return 1.0;
+    case "window_light":
+      return 2.0;
+    case "browser":
+      return 3.0;
+    case "phone":
+      return 4.0;
+    default:
+      return 0.0;
+  }
+}
+
+export type ClickEffectStyle =
+  | "ripple"
+  | "double_ring"
+  | "spotlight"
+  | "burst"
+  | "unknown";
+
+export function clickEffectStyleToFloat(
+  style: ClickEffectStyle | undefined,
+): number {
+  switch (style) {
+    case "double_ring":
+      return 1.0;
+    case "spotlight":
+      return 2.0;
+    case "burst":
+      return 3.0;
+    default:
+      return 0.0;
+  }
+}
 
 export type UpscaleMode = "catmull_rom" | "fsr1_easu" | "fsr1_easu_rcas";
 
@@ -121,6 +537,11 @@ export interface CompositorCursorInput {
   hotspotNormY: number;
   uvRect: readonly [number, number, number, number];
   isPremultiplied?: boolean;
+  keepSizeConstantOnZoom?: boolean;
+  swayRad?: number;
+  velSrcX?: number;
+  velSrcY?: number;
+  motionBlurStrength?: number;
 
   textureKey?: string;
   textureWidth?: number;
@@ -133,6 +554,9 @@ export interface CompositorRippleInput {
   srcY: number;
   radiusSrcPx: number;
   alpha: number;
+  style?: ClickEffectStyle;
+  color?: string;
+  progress?: number;
 }
 
 export interface CompositorFrameParams {
@@ -140,12 +564,19 @@ export interface CompositorFrameParams {
   centerNormX?: number;
   centerNormY?: number;
   paddingPx?: number;
+  paddingSides?: PaddingSides | null;
+  crop?: SourceCrop;
+  deviceFrame?: DeviceFrameKind;
   cornerRadiusPx?: number;
   shadow?: CompositorShadowInput;
   background?: FrameBackground;
   bgImageDims?: { width: number; height: number; maxMip: number };
   cursor?: CompositorCursorInput;
   ripple?: CompositorRippleInput;
+  privacyMasks?: ReadonlyArray<PrivacyMask>;
+  annotations?: ReadonlyArray<AnnotationItem>;
+  hasCalloutOverlayTex?: boolean;
+  webcam?: WebcamSettings;
   isStatic?: boolean;
   upscaleMode?: UpscaleMode;
   rcasSharpness?: number;
@@ -273,6 +704,7 @@ export function computeEffectiveCursorPx(
   paddingPx = 0,
   baseSizeSrcPx = VECTOR_CURSOR_VIEWBOX_PX,
   cursorScale = 1.0,
+  keepSizeConstantOnZoom = true,
 ): number {
   const safeSrcW = Math.max(1, srcW);
   const safeSrcH = Math.max(1, srcH);
@@ -292,8 +724,9 @@ export function computeEffectiveCursorPx(
     Math.max(1, Math.round(safeSrcH * fitScale)),
   );
   const safeZoom = Number.isFinite(zoomScale) ? Math.max(1.0, zoomScale) : 1.0;
-  const sx = safeSrcW / safeZoom / contentW;
-  const sy = safeSrcH / safeZoom / contentH;
+  const effZoom = keepSizeConstantOnZoom ? 1.0 : safeZoom;
+  const sx = safeSrcW / effZoom / contentW;
+  const sy = safeSrcH / effZoom / contentH;
   const srcSize = Math.max(0, baseSizeSrcPx) * Math.max(0, cursorScale);
   return Math.max(srcSize / Math.max(1e-6, sx), srcSize / Math.max(1e-6, sy));
 }
@@ -314,11 +747,18 @@ export function computeCompositorUniforms(
   extras?: Pick<
     CompositorFrameParams,
     | "cornerRadiusPx"
+    | "paddingSides"
+    | "crop"
+    | "deviceFrame"
     | "shadow"
     | "background"
     | "bgImageDims"
     | "cursor"
     | "ripple"
+    | "privacyMasks"
+    | "annotations"
+    | "hasCalloutOverlayTex"
+    | "webcam"
   >,
   outBuf?: Float32Array,
 ): Float32Array {
@@ -327,35 +767,73 @@ export function computeCompositorUniforms(
   const safeOutW = Math.max(1, outW);
   const safeOutH = Math.max(1, outH);
 
-  const maxPad = Math.max(0, (Math.min(safeOutW, safeOutH) - 2) * 0.5);
-  const pad = Math.min(maxPad, Math.max(0, paddingPx));
-  const availW = Math.max(1, safeOutW - 2 * pad);
-  const availH = Math.max(1, safeOutH - 2 * pad);
+  const effCrop = computeCroppedSourceRect(safeSrcW, safeSrcH, extras?.crop);
+  const cropX0 = effCrop.x;
+  const cropY0 = effCrop.y;
+  const effW = effCrop.width;
+  const effH = effCrop.height;
 
-  const fitScale = Math.min(availW / safeSrcW, availH / safeSrcH);
-  const contentW = Math.min(
-    safeOutW,
-    Math.max(1, Math.round(safeSrcW * fitScale)),
-  );
-  const contentH = Math.min(
-    safeOutH,
-    Math.max(1, Math.round(safeSrcH * fitScale)),
-  );
-  const contentX = Math.floor((safeOutW - contentW) * 0.5);
-  const contentY = Math.floor((safeOutH - contentH) * 0.5);
+  let padL = Math.max(0, extras?.paddingSides?.left ?? paddingPx);
+  let padR = Math.max(0, extras?.paddingSides?.right ?? paddingPx);
+  let padT = Math.max(0, extras?.paddingSides?.top ?? paddingPx);
+  let padB = Math.max(0, extras?.paddingSides?.bottom ?? paddingPx);
+
+  const maxPadX = Math.max(0, safeOutW - 16);
+  if (padL + padR > maxPadX && padL + padR > 1e-5) {
+    const s = maxPadX / (padL + padR);
+    padL *= s;
+    padR *= s;
+  }
+  const maxPadY = Math.max(0, safeOutH - 16);
+  if (padT + padB > maxPadY && padT + padB > 1e-5) {
+    const s = maxPadY / (padT + padB);
+    padT *= s;
+    padB *= s;
+  }
+
+  const boxW = Math.max(16, safeOutW - padL - padR);
+  const boxH = Math.max(16, safeOutH - padT - padB);
+
+  const frameKind = extras?.deviceFrame ?? "none";
+  let chromeBarPx = 0;
+  let bezelPx = 0;
+  if (frameKind === "window_dark" || frameKind === "window_light") {
+    chromeBarPx = Math.round(Math.min(44, Math.max(24, boxH * 0.038)));
+    bezelPx = 1;
+  } else if (frameKind === "browser") {
+    chromeBarPx = Math.round(Math.min(52, Math.max(30, boxH * 0.046)));
+    bezelPx = 1;
+  } else if (frameKind === "phone") {
+    bezelPx = Math.round(
+      Math.min(24, Math.max(10, Math.min(boxW, boxH) * 0.028)),
+    );
+  }
+
+  const availW = Math.max(1, boxW - 2 * bezelPx);
+  const availH = Math.max(1, boxH - chromeBarPx - 2 * bezelPx);
+
+  const fitScale = Math.min(availW / effW, availH / effH);
+  const contentW = Math.min(safeOutW, Math.max(1, Math.round(effW * fitScale)));
+  const contentH = Math.min(safeOutH, Math.max(1, Math.round(effH * fitScale)));
+  const frameW = contentW + 2 * bezelPx;
+  const frameH = contentH + chromeBarPx + 2 * bezelPx;
+  const frameX = Math.floor(padL + (boxW - frameW) * 0.5);
+  const frameY = Math.floor(padT + (boxH - frameH) * 0.5);
+  const contentX = frameX + bezelPx;
+  const contentY = frameY + bezelPx + chromeBarPx;
 
   const safeZoom = Number.isFinite(zoomScale) ? Math.max(1.0, zoomScale) : 1.0;
-  const visibleW = safeSrcW / safeZoom;
-  const visibleH = safeSrcH / safeZoom;
+  const visibleW = effW / safeZoom;
+  const visibleH = effH / safeZoom;
   const sx = visibleW / contentW;
   const sy = visibleH / contentH;
 
   const cx = Math.min(1, Math.max(0, centerNormX)) * safeSrcW;
   const cy = Math.min(1, Math.max(0, centerNormY)) * safeSrcH;
-  const maxCropX = Math.max(0, safeSrcW - visibleW);
-  const maxCropY = Math.max(0, safeSrcH - visibleH);
-  const rawCropX = Math.min(maxCropX, Math.max(0, cx - visibleW * 0.5));
-  const rawCropY = Math.min(maxCropY, Math.max(0, cy - visibleH * 0.5));
+  const maxRelX = Math.max(0, effW - visibleW);
+  const maxRelY = Math.max(0, effH - visibleH);
+  const rawRelX = Math.min(maxRelX, Math.max(0, cx - cropX0 - visibleW * 0.5));
+  const rawRelY = Math.min(maxRelY, Math.max(0, cy - cropY0 - visibleH * 0.5));
 
   const snapAxis = (raw: number, s: number, maxC: number): number => {
     if (Math.abs(s - 1.0) < ONE_TO_ONE_EPSILON) {
@@ -364,11 +842,13 @@ export function computeCompositorUniforms(
     return Math.min(maxC, Math.max(0, Math.round(raw / s) * s));
   };
 
-  const cropX = isStatic ? snapAxis(rawCropX, sx, maxCropX) : rawCropX;
-  const cropY = isStatic ? snapAxis(rawCropY, sy, maxCropY) : rawCropY;
+  const relX = isStatic ? snapAxis(rawRelX, sx, maxRelX) : rawRelX;
+  const relY = isStatic ? snapAxis(rawRelY, sy, maxRelY) : rawRelY;
 
-  const tx = cropX - contentX * sx;
-  const ty = cropY - contentY * sy;
+  const viewX = cropX0 + relX;
+  const viewY = cropY0 + relY;
+  const tx = viewX - contentX * sx;
+  const ty = viewY - contentY * sy;
   const safeSharp = Number.isFinite(rcasSharpness)
     ? Math.min(1.0, Math.max(0.0, rcasSharpness))
     : DEFAULT_RCAS_SHARPNESS;
@@ -431,34 +911,56 @@ export function computeCompositorUniforms(
   let cursorUv: readonly [number, number, number, number] = [0, 0, 1, 1];
   let cursorAlpha = 0;
   let cursorPremul = 1;
+  let cursorSway = 0;
+  let cursorBlur = 0;
+  let cursorVelOutX = 0;
+  let cursorVelOutY = 0;
   if (extras?.cursor && extras.cursor.alpha > 1e-4) {
     const c = extras.cursor;
     const outX = (c.srcX - tx) * invSx;
     const outY = (c.srcY - ty) * invSy;
     const basePx = Math.max(0, c.baseSizeSrcPx ?? VECTOR_CURSOR_VIEWBOX_PX);
     const sizeSrc = basePx * Math.max(0, c.scale);
-    cursorDrawW = sizeSrc * invSx;
-    cursorDrawH = sizeSrc * invSy;
+    const constantOnZoom = c.keepSizeConstantOnZoom !== false;
+    cursorDrawW = constantOnZoom
+      ? sizeSrc * (contentW / effW)
+      : sizeSrc * invSx;
+    cursorDrawH = constantOnZoom
+      ? sizeSrc * (contentH / effH)
+      : sizeSrc * invSy;
     cursorDrawX = outX - c.hotspotNormX * cursorDrawW;
     cursorDrawY = outY - c.hotspotNormY * cursorDrawH;
     cursorUv = c.uvRect;
     cursorAlpha = Math.min(1, Math.max(0, c.alpha));
     cursorPremul = c.isPremultiplied === false ? 0 : 1;
+    cursorSway = Math.max(-0.5, Math.min(0.5, c.swayRad ?? 0));
+    cursorBlur = Math.max(0, Math.min(1, c.motionBlurStrength ?? 0));
+    cursorVelOutX = (c.velSrcX ?? 0) * invSx;
+    cursorVelOutY = (c.velSrcY ?? 0) * invSy;
   }
 
   let rippleOutX = 0;
   let rippleOutY = 0;
   let rippleRadiusOut = 0;
   let rippleAlpha = 0;
+  let rippleColorLin: [number, number, number] = [1, 1, 1];
+  let rippleStyle = 0;
+  let rippleProgress = 0;
   if (extras?.ripple && extras.ripple.alpha > 1e-4) {
     rippleOutX = (extras.ripple.srcX - tx) * invSx;
     rippleOutY = (extras.ripple.srcY - ty) * invSy;
     rippleRadiusOut =
       Math.max(0, extras.ripple.radiusSrcPx) * 0.5 * (invSx + invSy);
     rippleAlpha = Math.min(1, Math.max(0, extras.ripple.alpha));
+    rippleColorLin = extras.ripple.color
+      ? parseHexColorLinear(extras.ripple.color)
+      : [1, 1, 1];
+    rippleStyle = clickEffectStyleToFloat(extras.ripple.style);
+    rippleProgress = Math.max(0, Math.min(1, extras.ripple.progress ?? 0));
   }
 
-  const out = outBuf && outBuf.length >= 64 ? outBuf : new Float32Array(64);
+  const out = outBuf && outBuf.length >= 188 ? outBuf : new Float32Array(188);
+  out.fill(0);
   out[0] = safeSrcW;
   out[1] = safeSrcH;
   out[2] = safeOutW;
@@ -528,13 +1030,122 @@ export function computeCompositorUniforms(
 
   out[56] = cursorAlpha;
   out[57] = cursorPremul;
-  out[58] = 0.0;
-  out[59] = 0.0;
+  out[58] = cursorSway;
+  out[59] = cursorBlur;
 
   out[60] = rippleOutX;
   out[61] = rippleOutY;
   out[62] = rippleRadiusOut;
   out[63] = rippleAlpha;
+
+  out[64] = rippleColorLin[0];
+  out[65] = rippleColorLin[1];
+  out[66] = rippleColorLin[2];
+  out[67] = rippleStyle;
+
+  out[68] = cursorVelOutX;
+  out[69] = cursorVelOutY;
+  out[70] = rippleProgress;
+  out[71] = 0.0;
+
+  out[72] = deviceFrameKindToFloat(frameKind);
+  out[73] = chromeBarPx;
+  out[74] = bezelPx;
+  out[75] = 0.0;
+
+  const masks = (extras?.privacyMasks ?? []).slice(0, MAX_COMPOSITOR_MASKS);
+  const annots = (extras?.annotations ?? []).slice(
+    0,
+    MAX_COMPOSITOR_ANNOTATIONS,
+  );
+  out[76] = masks.length;
+  out[77] = annots.length;
+  out[78] = extras?.hasCalloutOverlayTex ? 1.0 : 0.0;
+  out[79] = 0.0;
+
+  for (let i = 0; i < masks.length; i += 1) {
+    const m = masks[i];
+    const mx = Math.min(1, Math.max(0, m.x));
+    const my = Math.min(1, Math.max(0, m.y));
+    const mw = Math.min(1 - mx, Math.max(0, m.width));
+    const mh = Math.min(1 - my, Math.max(0, m.height));
+    const rBase = 80 + i * 4;
+    out[rBase] = mx * safeSrcW;
+    out[rBase + 1] = my * safeSrcH;
+    out[rBase + 2] = (mx + mw) * safeSrcW;
+    out[rBase + 3] = (my + mh) * safeSrcH;
+
+    const sBase = 96 + i * 4;
+    out[sBase] = privacyMaskKindToFloat(m.kind);
+    out[sBase + 1] = Math.min(64, Math.max(2, m.strength || 18));
+    out[sBase + 2] = Math.min(64, Math.max(0, m.corner_radius_px || 0));
+    out[sBase + 3] = 0.0;
+
+    const [mr, mg, mb] = parseHexColorLinear(m.color || "#111214");
+    const cBase = 112 + i * 4;
+    out[cBase] = mr;
+    out[cBase + 1] = mg;
+    out[cBase + 2] = mb;
+    out[cBase + 3] = 1.0;
+  }
+
+  const strokeScale = 0.5 * (contentW / effW + contentH / effH);
+  for (let i = 0; i < annots.length; i += 1) {
+    const a = annots[i];
+    const sx0 = Math.min(1, Math.max(0, a.x)) * safeSrcW;
+    const sy0 = Math.min(1, Math.max(0, a.y)) * safeSrcH;
+    const sx1 = Math.min(1, Math.max(0, a.x2)) * safeSrcW;
+    const sy1 = Math.min(1, Math.max(0, a.y2)) * safeSrcH;
+    const gBase = 128 + i * 4;
+    out[gBase] = (sx0 - tx) * invSx;
+    out[gBase + 1] = (sy0 - ty) * invSy;
+    out[gBase + 2] = (sx1 - tx) * invSx;
+    out[gBase + 3] = (sy1 - ty) * invSy;
+
+    const sBase = 144 + i * 4;
+    out[sBase] = annotationKindToFloat(a.kind);
+    out[sBase + 1] = Math.max(
+      2.0,
+      Math.max(1.0, a.stroke_width_px || 4) * strokeScale,
+    );
+    out[sBase + 2] = a.kind === "callout" ? 10.0 : a.kind === "box" ? 8.0 : 0.0;
+    out[sBase + 3] = 0.0;
+
+    const [ar, ag, ab] = parseHexColorLinear(a.color || "#FFFFFF");
+    const cBase = 160 + i * 4;
+    out[cBase] = ar;
+    out[cBase + 1] = ag;
+    out[cBase + 2] = ab;
+    out[cBase + 3] = 1.0;
+  }
+
+  const wc = extras?.webcam;
+  if (wc?.enabled) {
+    const pip = computeWebcamPipRect(
+      wc,
+      safeOutW,
+      safeOutH,
+      safeZoom,
+      centerNormX,
+      centerNormY,
+    );
+    if (pip) {
+      out[79] = Math.min(1, Math.max(0, wc.shadow_opacity ?? 0.45));
+      out[176] = pip.x;
+      out[177] = pip.y;
+      out[178] = pip.width;
+      out[179] = pip.height;
+      out[180] = webcamShapeToFloat(wc.shape);
+      out[181] = pip.radiusPx;
+      out[182] = wc.mirror_x ? 1.0 : 0.0;
+      out[183] = Math.min(2.5, Math.max(1.0, wc.crop_zoom || 1.0));
+      const [br, bg, bb] = parseHexColorLinear(wc.border_color || "#FFFFFF");
+      out[184] = br;
+      out[185] = bg;
+      out[186] = bb;
+      out[187] = Math.min(12, Math.max(0, wc.border_width_px ?? 2));
+    }
+  }
   return out;
 }
 
@@ -557,7 +1168,7 @@ export class WebGpuPreviewRenderer {
   private linearSampler: unknown;
   private uniformBuf: GpuBufferLike;
 
-  private uniformScratch = new Float32Array(64);
+  private uniformScratch = new Float32Array(188);
   private workingTex: GpuTextureLike | null = null;
   private workingFullView: GpuTextureViewLike | null = null;
   private workingMipViews: Array<GpuTextureViewLike> = [];
@@ -585,6 +1196,19 @@ export class WebGpuPreviewRenderer {
 
   private defaultCursorTex: GpuTextureLike;
   private defaultCursorView: GpuTextureViewLike;
+  private defaultOverlayTex: GpuTextureLike;
+  private defaultOverlayView: GpuTextureViewLike;
+  private overlayTex: GpuTextureLike | null = null;
+  private overlayView: GpuTextureViewLike | null = null;
+  private overlayW = 0;
+  private overlayH = 0;
+  private overlayKey: string | null = null;
+  private defaultWebcamTex: GpuTextureLike;
+  private defaultWebcamView: GpuTextureViewLike;
+  private webcamTex: GpuTextureLike | null = null;
+  private webcamView: GpuTextureViewLike | null = null;
+  private webcamW = 0;
+  private webcamH = 0;
   private cursorTexCache = new Map<
     string,
     { tex: GpuTextureLike; view: GpuTextureViewLike }
@@ -615,6 +1239,8 @@ export class WebGpuPreviewRenderer {
     uniformBuf: GpuBufferLike,
     defaultBgTex: GpuTextureLike,
     defaultCursorTex: GpuTextureLike,
+    defaultOverlayTex: GpuTextureLike,
+    defaultWebcamTex: GpuTextureLike,
   ) {
     this.device = device;
     this.context = context;
@@ -630,6 +1256,10 @@ export class WebGpuPreviewRenderer {
     this.defaultBgView = defaultBgTex.createView();
     this.defaultCursorTex = defaultCursorTex;
     this.defaultCursorView = defaultCursorTex.createView();
+    this.defaultOverlayTex = defaultOverlayTex;
+    this.defaultOverlayView = defaultOverlayTex.createView();
+    this.defaultWebcamTex = defaultWebcamTex;
+    this.defaultWebcamView = defaultWebcamTex.createView();
   }
 
   static async create(
@@ -778,6 +1408,32 @@ export class WebGpuPreviewRenderer {
       [1, 1],
     );
 
+    const defaultOverlayTex = device.createTexture({
+      size: [1, 1],
+      mipLevelCount: 1,
+      format: "rgba8unorm",
+      usage: GPU_TEX_TEXTURE_BINDING | GPU_TEX_COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: defaultOverlayTex },
+      new Uint8Array([0, 0, 0, 0]),
+      { bytesPerRow: 4, rowsPerImage: 1 },
+      [1, 1],
+    );
+
+    const defaultWebcamTex = device.createTexture({
+      size: [1, 1],
+      mipLevelCount: 1,
+      format: "rgba8unorm",
+      usage: GPU_TEX_TEXTURE_BINDING | GPU_TEX_COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: defaultWebcamTex },
+      new Uint8Array([0, 0, 0, 0]),
+      { bytesPerRow: 4, rowsPerImage: 1 },
+      [1, 1],
+    );
+
     return new WebGpuPreviewRenderer(
       device,
       context,
@@ -791,6 +1447,8 @@ export class WebGpuPreviewRenderer {
       uniformBuf,
       defaultBgTex,
       defaultCursorTex,
+      defaultOverlayTex,
+      defaultWebcamTex,
     );
   }
 
@@ -901,6 +1559,117 @@ export class WebGpuPreviewRenderer {
     this.bgImageH = 0;
     this.bgImageMipCount = 1;
     this.bgImageKey = null;
+    this.compBindGroup = null;
+    this.rcasBindGroup = null;
+  }
+
+  setOverlayRgba(
+    key: string,
+    width: number,
+    height: number,
+    rgbaPremul: Uint8Array,
+  ): void {
+    if (this.overlayKey === key && this.overlayTex) {
+      return;
+    }
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    if (!this.overlayTex || this.overlayW !== w || this.overlayH !== h) {
+      this.overlayTex?.destroy();
+      this.overlayTex = this.device.createTexture({
+        size: [w, h],
+        mipLevelCount: 1,
+        format: "rgba8unorm",
+        usage: GPU_TEX_TEXTURE_BINDING | GPU_TEX_COPY_DST,
+      });
+      this.overlayView = this.overlayTex.createView();
+      this.overlayW = w;
+      this.overlayH = h;
+      this.compBindGroup = null;
+      this.rcasBindGroup = null;
+    }
+    this.device.queue.writeTexture(
+      { texture: this.overlayTex },
+      rgbaPremul,
+      { bytesPerRow: w * 4, rowsPerImage: h },
+      [w, h],
+    );
+    this.overlayKey = key;
+  }
+
+  clearOverlay(): void {
+    if (this.overlayKey === null && !this.overlayTex) {
+      return;
+    }
+    this.overlayTex?.destroy();
+    this.overlayTex = null;
+    this.overlayView = null;
+    this.overlayW = 0;
+    this.overlayH = 0;
+    this.overlayKey = null;
+    this.compBindGroup = null;
+    this.rcasBindGroup = null;
+  }
+
+  uploadWebcamSource(source: HTMLVideoElement): void {
+    if (
+      source.readyState < 2 ||
+      source.videoWidth === 0 ||
+      source.videoHeight === 0
+    ) {
+      return;
+    }
+    const maxEdge = 480;
+    const fit = Math.min(
+      1,
+      maxEdge / Math.max(source.videoWidth, source.videoHeight),
+    );
+    const w = Math.max(16, Math.round(source.videoWidth * fit));
+    const h = Math.max(16, Math.round(source.videoHeight * fit));
+    const scratch =
+      typeof OffscreenCanvas !== "undefined"
+        ? new OffscreenCanvas(w, h)
+        : Object.assign(document.createElement("canvas"), {
+            width: w,
+            height: h,
+          });
+    const ctx = scratch.getContext("2d");
+    if (!ctx) {
+      return;
+    }
+    ctx.drawImage(source, 0, 0, w, h);
+    const img = ctx.getImageData(0, 0, w, h);
+    if (!this.webcamTex || this.webcamW !== w || this.webcamH !== h) {
+      this.webcamTex?.destroy();
+      this.webcamTex = this.device.createTexture({
+        size: [w, h],
+        mipLevelCount: 1,
+        format: "rgba8unorm",
+        usage: GPU_TEX_TEXTURE_BINDING | GPU_TEX_COPY_DST,
+      });
+      this.webcamView = this.webcamTex.createView();
+      this.webcamW = w;
+      this.webcamH = h;
+      this.compBindGroup = null;
+      this.rcasBindGroup = null;
+    }
+    this.device.queue.writeTexture(
+      { texture: this.webcamTex },
+      img.data,
+      { bytesPerRow: w * 4, rowsPerImage: h },
+      [w, h],
+    );
+  }
+
+  clearWebcam(): void {
+    if (!this.webcamTex) {
+      return;
+    }
+    this.webcamTex.destroy();
+    this.webcamTex = null;
+    this.webcamView = null;
+    this.webcamW = 0;
+    this.webcamH = 0;
     this.compBindGroup = null;
     this.rcasBindGroup = null;
   }
@@ -1088,11 +1857,21 @@ export class WebGpuPreviewRenderer {
       rcasSharpness,
       {
         cornerRadiusPx: params.cornerRadiusPx,
+        paddingSides: params.paddingSides,
+        crop: params.crop,
+        deviceFrame: params.deviceFrame,
         shadow: params.shadow,
         background: params.background,
         bgImageDims,
         cursor: params.cursor,
         ripple: params.ripple,
+        privacyMasks: params.privacyMasks,
+        annotations: params.annotations,
+        hasCalloutOverlayTex: Boolean(
+          params.hasCalloutOverlayTex && this.overlayView,
+        ),
+        webcam:
+          params.webcam?.enabled && this.webcamView ? params.webcam : undefined,
       },
       this.uniformScratch,
     );
@@ -1181,6 +1960,14 @@ export class WebGpuPreviewRenderer {
     const activeCursorKey = cachedCursor
       ? (this.activeCursorKey ?? "__default_cur__")
       : "__default_cur__";
+    const activeOverlayView = this.overlayView ?? this.defaultOverlayView;
+    const activeOverlayKey = this.overlayView
+      ? `${this.overlayW}x${this.overlayH}`
+      : "__default_ovl__";
+    const activeWebcamView = this.webcamView ?? this.defaultWebcamView;
+    const activeWebcamKey = this.webcamView
+      ? `${this.webcamW}x${this.webcamH}`
+      : "__default_wc__";
 
     const regime = classifyResamplingRegime(
       sx,
@@ -1222,7 +2009,7 @@ export class WebGpuPreviewRenderer {
       pc.draw(3);
       pc.end();
 
-      const rcasKey = `${this.rcasW}x${this.rcasH}|${activeBgKey}|${activeCursorKey}`;
+      const rcasKey = `${this.rcasW}x${this.rcasH}|${activeBgKey}|${activeCursorKey}|${activeOverlayKey}|${activeWebcamKey}`;
       if (!this.rcasBindGroup || this.rcasBindGroupKey !== rcasKey) {
         this.rcasBindGroup = this.device.createBindGroup({
           layout: this.rcasPipe.getBindGroupLayout(0),
@@ -1232,6 +2019,8 @@ export class WebGpuPreviewRenderer {
             { binding: 2, resource: { buffer: this.uniformBuf } },
             { binding: 3, resource: activeBgView },
             { binding: 4, resource: activeCursorView },
+            { binding: 5, resource: activeOverlayView },
+            { binding: 6, resource: activeWebcamView },
           ],
         });
         this.rcasBindGroupKey = rcasKey;
@@ -1250,7 +2039,7 @@ export class WebGpuPreviewRenderer {
       pr.draw(3);
       pr.end();
     } else {
-      const compKey = `${this.workingW}x${this.workingH}|${activeBgKey}|${activeCursorKey}`;
+      const compKey = `${this.workingW}x${this.workingH}|${activeBgKey}|${activeCursorKey}|${activeOverlayKey}|${activeWebcamKey}`;
       if (!this.compBindGroup || this.compBindGroupKey !== compKey) {
         this.compBindGroup = this.device.createBindGroup({
           layout: this.compPipe.getBindGroupLayout(0),
@@ -1260,6 +2049,8 @@ export class WebGpuPreviewRenderer {
             { binding: 2, resource: { buffer: this.uniformBuf } },
             { binding: 3, resource: activeBgView },
             { binding: 4, resource: activeCursorView },
+            { binding: 5, resource: activeOverlayView },
+            { binding: 6, resource: activeWebcamView },
           ],
         });
         this.compBindGroupKey = compKey;
@@ -1304,6 +2095,15 @@ export class WebGpuPreviewRenderer {
     this.cursorTexCache.clear();
     this.activeCursorKey = null;
     this.defaultCursorTex.destroy();
+    this.overlayTex?.destroy();
+    this.overlayTex = null;
+    this.overlayView = null;
+    this.overlayKey = null;
+    this.defaultOverlayTex.destroy();
+    this.webcamTex?.destroy();
+    this.webcamTex = null;
+    this.webcamView = null;
+    this.defaultWebcamTex.destroy();
     this.compBindGroup = null;
     this.compLinearBindGroup = null;
     this.rcasBindGroup = null;

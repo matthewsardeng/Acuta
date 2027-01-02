@@ -1,5 +1,192 @@
+use crate::schedule::TimedEditSpan;
 use nnnoiseless::DenoiseState;
+use serde::{Deserialize, Serialize};
 use telemetry_format::{AudioTrackKind, AudioTrackMetadata, EditRange};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioWaveformPeaks {
+    pub kind: AudioTrackKind,
+    pub start_us: u64,
+    pub duration_us: u64,
+    pub bucket_count: usize,
+    pub peaks: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SilenceRange {
+    pub start_us: u64,
+    pub end_us: u64,
+}
+
+pub fn compute_waveform_peaks(
+    samples_48k: &[f32],
+    channels: u16,
+    kind: AudioTrackKind,
+    start_us: u64,
+    bucket_count: usize,
+) -> AudioWaveformPeaks {
+    let ch = usize::from(channels);
+    let safe_buckets = bucket_count.clamp(16, 2048);
+    if ch == 0 || samples_48k.len() < ch {
+        return AudioWaveformPeaks {
+            kind,
+            start_us,
+            duration_us: 0,
+            bucket_count: safe_buckets,
+            peaks: vec![0.0; safe_buckets],
+        };
+    }
+    let total_frames = samples_48k.len() / ch;
+    let duration_us =
+        ((total_frames as u128 * 1_000_000) / u128::from(EXPORT_AUDIO_SAMPLE_RATE)) as u64;
+    let mut peaks = vec![0.0f32; safe_buckets];
+
+    for (b, slot) in peaks.iter_mut().enumerate() {
+        let f_start = ((b as u128 * total_frames as u128) / safe_buckets as u128) as usize;
+        let f_end = (((b + 1) as u128 * total_frames as u128) / safe_buckets as u128) as usize;
+        let end = f_end.max(f_start + 1).min(total_frames);
+        let mut peak = 0.0f32;
+        for f in f_start..end {
+            let base = f * ch;
+            for c in 0..ch {
+                let v = samples_48k[base + c].abs();
+                if v > peak {
+                    peak = v;
+                }
+            }
+        }
+        *slot = peak.clamp(0.0, 1.0);
+    }
+
+    AudioWaveformPeaks {
+        kind,
+        start_us,
+        duration_us,
+        bucket_count: safe_buckets,
+        peaks,
+    }
+}
+
+pub fn detect_silence_ranges(
+    samples_48k: &[f32],
+    channels: u16,
+    start_us: u64,
+    threshold_db: f32,
+    min_silence_ms: u64,
+    padding_ms: u64,
+) -> Vec<SilenceRange> {
+    const WINDOW_FRAMES: usize = 480; // 10 ms at 48 kHz
+    let ch = usize::from(channels);
+    if ch == 0 || samples_48k.len() < ch {
+        return Vec::new();
+    }
+    let total_frames = samples_48k.len() / ch;
+    if total_frames == 0 {
+        return Vec::new();
+    }
+    let min_us = min_silence_ms.saturating_mul(1_000);
+    let pad_us = padding_ms.saturating_mul(1_000);
+    let mut out = Vec::new();
+    let mut run_start_frame: Option<usize> = None;
+
+    let frames_to_us = |frames: usize| -> u64 {
+        start_us.saturating_add(
+            ((frames as u128 * 1_000_000) / u128::from(EXPORT_AUDIO_SAMPLE_RATE)) as u64,
+        )
+    };
+
+    let mut frame_idx = 0usize;
+    while frame_idx < total_frames {
+        let win_end = (frame_idx + WINDOW_FRAMES).min(total_frames);
+        let win_frames = win_end - frame_idx;
+        let mut sum_sq = 0.0f64;
+        for f in frame_idx..win_end {
+            let base = f * ch;
+            for c in 0..ch {
+                let s = f64::from(samples_48k[base + c]);
+                sum_sq += s * s;
+            }
+        }
+        let rms = (sum_sq / (win_frames * ch) as f64).sqrt() as f32;
+        let db = 20.0 * rms.max(1e-9).log10();
+        let is_silent = db < threshold_db;
+
+        match (is_silent, run_start_frame) {
+            (true, None) => run_start_frame = Some(frame_idx),
+            (false, Some(start_f)) => {
+                let raw_start = frames_to_us(start_f);
+                let raw_end = frames_to_us(frame_idx);
+                if raw_end.saturating_sub(raw_start) >= min_us {
+                    let s = raw_start.saturating_add(pad_us);
+                    let e = raw_end.saturating_sub(pad_us);
+                    if e > s {
+                        out.push(SilenceRange {
+                            start_us: s,
+                            end_us: e,
+                        });
+                    }
+                }
+                run_start_frame = None;
+            }
+            _ => {}
+        }
+        frame_idx = win_end;
+    }
+
+    if let Some(start_f) = run_start_frame {
+        let raw_start = frames_to_us(start_f);
+        let raw_end = frames_to_us(total_frames);
+        if raw_end.saturating_sub(raw_start) >= min_us {
+            let s = raw_start.saturating_add(pad_us);
+            let e = raw_end.saturating_sub(pad_us);
+            if e > s {
+                out.push(SilenceRange {
+                    start_us: s,
+                    end_us: e,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+#[inline]
+fn sample_cubic_catmull_rom(
+    samples: &[f32],
+    ch: usize,
+    track_frames: usize,
+    pos: f64,
+) -> (f32, f32) {
+    if track_frames == 0 {
+        return (0.0, 0.0);
+    }
+    let last_idx = (track_frames - 1) as isize;
+    let base = pos.floor() as isize;
+    let t = (pos - base as f64) as f32;
+    let i0 = (base - 1).clamp(0, last_idx) as usize;
+    let i1 = base.clamp(0, last_idx) as usize;
+    let i2 = (base + 1).clamp(0, last_idx) as usize;
+    let i3 = (base + 2).clamp(0, last_idx) as usize;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let interp = |c: usize| -> f32 {
+        let p0 = samples[i0 * ch + c];
+        let p1 = samples[i1 * ch + c];
+        let p2 = samples[i2 * ch + c];
+        let p3 = samples[i3 * ch + c];
+        0.5 * ((2.0 * p1)
+            + (-p0 + p2) * t
+            + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+            + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+    };
+    if ch == 1 {
+        let v = interp(0);
+        (v, v)
+    } else {
+        (interp(0), interp(1))
+    }
+}
 
 pub const EXPORT_AUDIO_SAMPLE_RATE: u32 = 48_000;
 
@@ -206,6 +393,16 @@ pub fn mix_audio_tracks(
     total_output_frames: usize,
     denoise_mic_rnnoise: bool,
 ) -> MixedAudio {
+    let spans: Vec<TimedEditSpan> = edits.iter().copied().map(TimedEditSpan::unity).collect();
+    mix_audio_tracks_with_speed(tracks, &spans, total_output_frames, denoise_mic_rnnoise)
+}
+
+pub fn mix_audio_tracks_with_speed(
+    tracks: &[AudioMixTrackInput],
+    spans: &[TimedEditSpan],
+    total_output_frames: usize,
+    denoise_mic_rnnoise: bool,
+) -> MixedAudio {
     let mut prepared: Vec<(AudioTrackKind, u64, u16, f32, Vec<f32>)> = Vec::new();
     let mut rnnoise_applied = false;
 
@@ -242,7 +439,7 @@ pub fn mix_audio_tracks(
 
     let active_tracks = prepared.len();
     let mut out = vec![0.0f32; total_output_frames * usize::from(EXPORT_AUDIO_CHANNELS)];
-    if active_tracks == 0 || total_output_frames == 0 || edits.is_empty() {
+    if active_tracks == 0 || total_output_frames == 0 || spans.is_empty() {
         return MixedAudio {
             sample_rate: EXPORT_AUDIO_SAMPLE_RATE,
             channels: EXPORT_AUDIO_CHANNELS,
@@ -264,15 +461,15 @@ pub fn mix_audio_tracks(
         .unwrap_or(0);
 
     let mut cum_out_us = 0u64;
-    for (span_idx, span) in edits.iter().enumerate() {
-        let span_len_us = span.src_out_us.saturating_sub(span.src_in_us);
-        if span_len_us == 0 {
+    for (span_idx, span) in spans.iter().enumerate() {
+        let out_len_us = span.out_duration_us;
+        if out_len_us == 0 || span.src_out_us <= span.src_in_us {
             continue;
         }
         let start_out = us_to_samples_48k(cum_out_us).min(total_output_frames);
         let end_out =
-            us_to_samples_48k(cum_out_us.saturating_add(span_len_us)).min(total_output_frames);
-        cum_out_us = cum_out_us.saturating_add(span_len_us);
+            us_to_samples_48k(cum_out_us.saturating_add(out_len_us)).min(total_output_frames);
+        cum_out_us = cum_out_us.saturating_add(out_len_us);
 
         let span_frames = end_out.saturating_sub(start_out);
         if span_frames == 0 {
@@ -282,12 +479,12 @@ pub fn mix_audio_tracks(
         let needs_fade_in = if span_idx == 0 {
             span.src_in_us > 0
         } else {
-            edits[span_idx - 1].src_out_us != span.src_in_us
+            spans[span_idx - 1].src_out_us != span.src_in_us
         };
-        let needs_fade_out = if span_idx + 1 == edits.len() {
+        let needs_fade_out = if span_idx + 1 == spans.len() {
             max_audio_end_us > span.src_out_us.saturating_add(5_000)
         } else {
-            span.src_out_us != edits[span_idx + 1].src_in_us
+            span.src_out_us != spans[span_idx + 1].src_in_us
         };
 
         let max_fade = span_frames / 4;
@@ -303,6 +500,7 @@ pub fn mix_audio_tracks(
         };
 
         let span_src_start_frames = us_to_samples_48k(span.src_in_us);
+        let is_unity_rate = (span.rate - 1.0).abs() < 1e-4;
 
         for local_f in 0..span_frames {
             let mut env = 1.0f32;
@@ -316,29 +514,45 @@ pub fn mix_audio_tracks(
                 env *= 0.5 * (1.0 + (std::f32::consts::PI * phase).cos());
             }
 
-            let src_frame = span_src_start_frames + local_f;
+            let src_pos_f64 = if is_unity_rate {
+                (span_src_start_frames + local_f) as f64
+            } else {
+                span_src_start_frames as f64 + (local_f as f64) * span.rate
+            };
+            let src_frame_int = span_src_start_frames + local_f;
             let mut sum_l = 0.0f32;
             let mut sum_r = 0.0f32;
 
             for (_, start_us, ch, volume, samples) in &prepared {
                 let track_start_frame = us_to_samples_48k(*start_us);
-                if src_frame < track_start_frame {
-                    continue;
-                }
-                let idx = src_frame - track_start_frame;
                 let ch_usize = usize::from(*ch);
                 let track_frames = samples.len() / ch_usize;
-                if idx >= track_frames {
-                    continue;
-                }
                 let gain = *volume * env;
-                if ch_usize == 1 {
-                    let s = samples[idx] * gain;
-                    sum_l += s;
-                    sum_r += s;
+                if is_unity_rate {
+                    if src_frame_int < track_start_frame {
+                        continue;
+                    }
+                    let idx = src_frame_int - track_start_frame;
+                    if idx >= track_frames {
+                        continue;
+                    }
+                    if ch_usize == 1 {
+                        let s = samples[idx] * gain;
+                        sum_l += s;
+                        sum_r += s;
+                    } else {
+                        sum_l += samples[idx * ch_usize] * gain;
+                        sum_r += samples[idx * ch_usize + 1] * gain;
+                    }
                 } else {
-                    sum_l += samples[idx * ch_usize] * gain;
-                    sum_r += samples[idx * ch_usize + 1] * gain;
+                    let rel_pos = src_pos_f64 - track_start_frame as f64;
+                    if rel_pos < 0.0 || rel_pos >= track_frames as f64 {
+                        continue;
+                    }
+                    let (sl, sr) =
+                        sample_cubic_catmull_rom(samples, ch_usize, track_frames, rel_pos);
+                    sum_l += sl * gain;
+                    sum_r += sr * gain;
                 }
             }
 
@@ -617,7 +831,24 @@ mod windows_decode {
         edits: &[EditRange],
         total_output_frames: usize,
     ) -> Result<Option<MixedAudio>, EncodeError> {
-        if manifest.audio_tracks.is_empty() || total_output_frames == 0 || edits.is_empty() {
+        let spans: Vec<TimedEditSpan> = edits.iter().copied().map(TimedEditSpan::unity).collect();
+        prepare_export_audio_with_speed(
+            recording_dir,
+            manifest,
+            audio_settings,
+            &spans,
+            total_output_frames,
+        )
+    }
+
+    pub fn prepare_export_audio_with_speed(
+        recording_dir: &Path,
+        manifest: &RecordingManifest,
+        audio_settings: &AudioProjectSettings,
+        spans: &[TimedEditSpan],
+        total_output_frames: usize,
+    ) -> Result<Option<MixedAudio>, EncodeError> {
+        if manifest.audio_tracks.is_empty() || total_output_frames == 0 || spans.is_empty() {
             return Ok(None);
         }
 
@@ -659,9 +890,9 @@ mod windows_decode {
             return Ok(None);
         }
 
-        let mixed = mix_audio_tracks(
+        let mixed = mix_audio_tracks_with_speed(
             &inputs,
-            edits,
+            spans,
             total_output_frames,
             audio_settings.tracks.mic.denoise_rnnoise,
         );
@@ -674,7 +905,9 @@ mod windows_decode {
 }
 
 #[cfg(target_os = "windows")]
-pub use windows_decode::{decode_audio_file_48k, prepare_export_audio};
+pub use windows_decode::{
+    decode_audio_file_48k, prepare_export_audio, prepare_export_audio_with_speed,
+};
 
 #[cfg(not(target_os = "windows"))]
 mod unix_decode {
@@ -731,7 +964,24 @@ mod unix_decode {
         edits: &[EditRange],
         total_output_frames: usize,
     ) -> Result<Option<MixedAudio>, EncodeError> {
-        if manifest.audio_tracks.is_empty() || total_output_frames == 0 || edits.is_empty() {
+        let spans: Vec<TimedEditSpan> = edits.iter().copied().map(TimedEditSpan::unity).collect();
+        prepare_export_audio_with_speed(
+            recording_dir,
+            manifest,
+            audio_settings,
+            &spans,
+            total_output_frames,
+        )
+    }
+
+    pub fn prepare_export_audio_with_speed(
+        recording_dir: &Path,
+        manifest: &RecordingManifest,
+        audio_settings: &AudioProjectSettings,
+        spans: &[TimedEditSpan],
+        total_output_frames: usize,
+    ) -> Result<Option<MixedAudio>, EncodeError> {
+        if manifest.audio_tracks.is_empty() || total_output_frames == 0 || spans.is_empty() {
             return Ok(None);
         }
 
@@ -773,9 +1023,9 @@ mod unix_decode {
             return Ok(None);
         }
 
-        let mixed = mix_audio_tracks(
+        let mixed = mix_audio_tracks_with_speed(
             &inputs,
-            edits,
+            spans,
             total_output_frames,
             audio_settings.tracks.mic.denoise_rnnoise,
         );
@@ -788,7 +1038,9 @@ mod unix_decode {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub use unix_decode::{decode_audio_file_48k, prepare_export_audio};
+pub use unix_decode::{
+    decode_audio_file_48k, prepare_export_audio, prepare_export_audio_with_speed,
+};
 
 #[cfg(test)]
 mod tests {
@@ -1107,5 +1359,66 @@ mod tests {
             (denoised_onset_ms - raw_onset_ms).abs() <= 2.5,
             "denoised speech onset ({denoised_onset_ms:.2} ms) drifted from raw onset ({raw_onset_ms:.2} ms)"
         );
+    }
+
+    #[test]
+    fn compute_waveform_peaks_clamps_and_captures_loud_buckets() {
+        let mut samples = vec![0.0f32; 48_000];
+        for sample in &mut samples[24_000..26_000] {
+            *sample = 0.75;
+        }
+        let wf = compute_waveform_peaks(&samples, 1, AudioTrackKind::Mic, 100_000, 10);
+        assert_eq!(wf.bucket_count, 16);
+        assert_eq!(wf.peaks.len(), 16);
+        assert_eq!(wf.start_us, 100_000);
+        assert_eq!(wf.duration_us, 1_000_000);
+        assert!((wf.peaks[8] - 0.75).abs() < 1e-5);
+        assert!(wf.peaks[0] < 1e-5);
+    }
+
+    #[test]
+    fn detect_silence_ranges_finds_and_pads_quiet_gaps() {
+        let total = 48_000 * 3;
+        let mut pcm = vec![0.0f32; total];
+        for (i, slot) in pcm.iter_mut().enumerate() {
+            let in_speech = !(48_000..48_000 * 2).contains(&i);
+            if in_speech {
+                let t = i as f32 / 48_000.0;
+                *slot = (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.4;
+            }
+        }
+        let silences = detect_silence_ranges(&pcm, 1, 0, -38.0, 600, 80);
+        assert_eq!(silences.len(), 1);
+        assert!((silences[0].start_us as i64 - 1_080_000).abs() <= 20_000);
+        assert!((silences[0].end_us as i64 - 1_920_000).abs() <= 20_000);
+    }
+
+    #[test]
+    fn mix_audio_tracks_with_speed_resamples_at_double_speed() {
+        let src_frames = 48_000;
+        let mut src = vec![0.0f32; src_frames];
+        for (i, slot) in src.iter_mut().enumerate() {
+            let t = i as f32 / 48_000.0;
+            *slot = (2.0 * std::f32::consts::PI * 500.0 * t).sin() * 0.5;
+        }
+        let track = AudioMixTrackInput {
+            kind: AudioTrackKind::System,
+            start_us: 0,
+            channels: 1,
+            samples_48k: src,
+            volume: 1.0,
+            muted: false,
+            drift_ppm: 0.0,
+        };
+        let span = TimedEditSpan {
+            src_in_us: 0,
+            src_out_us: 1_000_000,
+            rate: 2.0,
+            out_duration_us: 500_000,
+        };
+        let mixed = mix_audio_tracks_with_speed(&[track], &[span], 24_000, false);
+        assert_eq!(mixed.frame_count(), 24_000);
+        let peak = mixed.samples.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(peak > 0.4 && peak <= 0.6);
     }
 }

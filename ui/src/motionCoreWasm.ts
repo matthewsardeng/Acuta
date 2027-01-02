@@ -7,7 +7,7 @@ import type {
   ZoomSegment,
 } from "./ipc";
 
-export type AutoZoomTriggerKind = "click" | "focus" | "caret";
+export type AutoZoomTriggerKind = "click" | "focus" | "caret" | "zoom_mark";
 
 export interface AutoZoomTriggerEvent {
   tUs: number;
@@ -47,7 +47,33 @@ export function triggerKindToCode(kind: AutoZoomTriggerKind): number {
       return 1;
     case "caret":
       return 2;
+    case "zoom_mark":
+      return 3;
   }
+}
+
+function interpolateMoveAtUs(
+  timeline: TelemetryTimelineData,
+  tUs: number,
+  sourceDims: { width: number; height: number },
+): { x: number; y: number } {
+  const count = Math.min(
+    timeline.move_t_us.length,
+    timeline.move_x.length,
+    timeline.move_y.length,
+  );
+  if (count === 0) {
+    return { x: sourceDims.width * 0.5, y: sourceDims.height * 0.5 };
+  }
+  let idx = 0;
+  for (let i = 0; i < count; i += 1) {
+    if (timeline.move_t_us[i] <= tUs) {
+      idx = i;
+    } else {
+      break;
+    }
+  }
+  return { x: timeline.move_x[idx], y: timeline.move_y[idx] };
 }
 
 export function extractAutoZoomTriggersFromTimeline(
@@ -98,6 +124,22 @@ export function extractAutoZoomTriggersFromTimeline(
         });
       }
     }
+    for (const m of timeline.markers) {
+      if (m.marker.kind === "zoom_mark") {
+        const meta = m.marker.metadata ?? {};
+        const hasCoords =
+          typeof meta.x === "number" && typeof meta.y === "number";
+        const pt = hasCoords
+          ? { x: meta.x as number, y: meta.y as number }
+          : interpolateMoveAtUs(timeline, m.t_us, sourceDims);
+        out.push({
+          tUs: Math.max(0, Math.round(m.t_us)),
+          kind: "zoom_mark",
+          x: pt.x,
+          y: pt.y,
+        });
+      }
+    }
     return out;
   }
 
@@ -128,6 +170,9 @@ export interface CursorBakeConfig {
   rippleEnabled: boolean;
   rippleDurationMs: number;
   rippleOpacity: number;
+  swayStrength: number;
+  loopCursor: boolean;
+  loopBlendMs: number;
 }
 
 export interface CursorBakeInput {
@@ -163,6 +208,9 @@ export interface BakedMotionTracks {
   rippleAlpha: Float32Array;
   rippleX: Float32Array;
   rippleY: Float32Array;
+  cursorSwayRad: Float32Array;
+  cursorVelX: Float32Array;
+  cursorVelY: Float32Array;
 }
 
 export interface BakedMotionSample {
@@ -177,6 +225,9 @@ export interface BakedMotionSample {
   rippleAlpha: number;
   rippleX: number;
   rippleY: number;
+  cursorSwayRad: number;
+  cursorVelX: number;
+  cursorVelY: number;
 }
 
 export interface HookGapSpan {
@@ -198,7 +249,61 @@ export const DEFAULT_CURSOR_BAKE_CONFIG: CursorBakeConfig = {
   rippleEnabled: true,
   rippleDurationMs: 320,
   rippleOpacity: 0.45,
+  swayStrength: 0.0,
+  loopCursor: false,
+  loopBlendMs: 450,
 };
+
+export type CursorMotionPresetId = "rapid" | "smooth" | "gentle" | "off";
+
+export interface CursorMotionPreset {
+  id: CursorMotionPresetId;
+  label: string;
+  stiffness: number;
+  damping: number;
+  swayStrength: number;
+  clickBounceStrength: number;
+  motionBlurStrength: number;
+}
+
+export const CURSOR_MOTION_PRESETS: ReadonlyArray<CursorMotionPreset> = [
+  {
+    id: "rapid",
+    label: "Rapid",
+    stiffness: 1225,
+    damping: 70,
+    swayStrength: 0.25,
+    clickBounceStrength: 0.14,
+    motionBlurStrength: 0.25,
+  },
+  {
+    id: "smooth",
+    label: "Smooth",
+    stiffness: 676,
+    damping: 52,
+    swayStrength: 0.45,
+    clickBounceStrength: 0.12,
+    motionBlurStrength: 0.35,
+  },
+  {
+    id: "gentle",
+    label: "Gentle",
+    stiffness: 289,
+    damping: 34,
+    swayStrength: 0.65,
+    clickBounceStrength: 0.18,
+    motionBlurStrength: 0.45,
+  },
+  {
+    id: "off",
+    label: "Off",
+    stiffness: 0,
+    damping: 0,
+    swayStrength: 0.0,
+    clickBounceStrength: 0.0,
+    motionBlurStrength: 0.0,
+  },
+];
 
 export function smoothnessToSpring(smoothness: number): {
   stiffness: number;
@@ -231,9 +336,16 @@ export function cursorSettingsToBakeConfig(
     idleAfterMs: Math.max(0, Math.round(cursor.idle_hide.after_ms)),
     idleFadeMs: Math.max(0, Math.round(cursor.idle_hide.fade_ms)),
     cursorScale: cursor.size,
+    clickScaleDip: Math.max(
+      0,
+      Math.min(0.5, cursor.click_bounce_strength ?? 0.12),
+    ),
     rippleEnabled: cursor.ripple.enabled,
     rippleDurationMs: Math.max(1, Math.round(cursor.ripple.duration_ms)),
     rippleOpacity: cursor.ripple.opacity,
+    swayStrength: Math.max(0, Math.min(1, cursor.sway_strength ?? 0)),
+    loopCursor: Boolean(cursor.loop_cursor),
+    loopBlendMs: 450,
   };
 }
 
@@ -282,6 +394,9 @@ export function sampleBakedMotionAtUs(
       rippleAlpha: 0,
       rippleX: 0,
       rippleY: 0,
+      cursorSwayRad: 0,
+      cursorVelX: 0,
+      cursorVelY: 0,
     };
   }
   const clampedUs = Math.max(0, tUs);
@@ -300,6 +415,9 @@ export function sampleBakedMotionAtUs(
       rippleAlpha: tracks.rippleAlpha[last],
       rippleX: tracks.rippleX[last],
       rippleY: tracks.rippleY[last],
+      cursorSwayRad: tracks.cursorSwayRad[last],
+      cursorVelX: tracks.cursorVelX[last],
+      cursorVelY: tracks.cursorVelY[last],
     };
   }
   const frac = (clampedUs - idx * 1000) / 1000;
@@ -317,6 +435,9 @@ export function sampleBakedMotionAtUs(
     rippleAlpha: lerp(tracks.rippleAlpha),
     rippleX: lerp(tracks.rippleX),
     rippleY: lerp(tracks.rippleY),
+    cursorSwayRad: lerp(tracks.cursorSwayRad),
+    cursorVelX: lerp(tracks.cursorVelX),
+    cursorVelY: lerp(tracks.cursorVelY),
   };
 }
 
@@ -348,6 +469,7 @@ interface MotionCoreWasmExports {
     trigClick: number,
     trigFocus: number,
     trigCaret: number,
+    trigZoomMark: number,
     scale: number,
     holdMs: number,
     minGapMs: number,
@@ -421,6 +543,9 @@ interface MotionCoreWasmExports {
     rippleEnabled: number,
     rippleDurationMs: number,
     rippleOpacity: number,
+    swayStrength: number,
+    loopCursor: number,
+    loopBlendMs: number,
     scratchRawX: number,
     scratchRawY: number,
     scratchInGap: number,
@@ -435,6 +560,9 @@ interface MotionCoreWasmExports {
     outRippleAlpha: number,
     outRippleX: number,
     outRippleY: number,
+    outCursorSwayRad: number,
+    outCursorVelX: number,
+    outCursorVelY: number,
   ): bigint;
 }
 
@@ -484,7 +612,7 @@ export class MotionCoreWasm {
     this.freeOutputPool();
     const e = this.exports;
     const channels: Array<number> = [];
-    for (let i = 0; i < 11; i += 1) {
+    for (let i = 0; i < 14; i += 1) {
       channels.push(e.wasm_alloc_f32(needed));
     }
     this.outputPool = {
@@ -600,6 +728,9 @@ export class MotionCoreWasm {
         cfg.rippleEnabled ? 1 : 0,
         cfg.rippleDurationMs >>> 0,
         cfg.rippleOpacity,
+        cfg.swayStrength,
+        cfg.loopCursor ? 1 : 0,
+        cfg.loopBlendMs >>> 0,
         pool.scratchX,
         pool.scratchY,
         pool.scratchGap,
@@ -614,6 +745,9 @@ export class MotionCoreWasm {
         pool.channels[8],
         pool.channels[9],
         pool.channels[10],
+        pool.channels[11],
+        pool.channels[12],
+        pool.channels[13],
       );
 
       let cameraBitHashHex: string | undefined;
@@ -651,6 +785,9 @@ export class MotionCoreWasm {
         rippleAlpha: copyChannel(8),
         rippleX: copyChannel(9),
         rippleY: copyChannel(10),
+        cursorSwayRad: copyChannel(11),
+        cursorVelX: copyChannel(12),
+        cursorVelY: copyChannel(13),
       };
     } finally {
       if (moveLen > 0) {
@@ -909,6 +1046,7 @@ export class MotionCoreWasm {
         auto.triggers.click ? 1 : 0,
         auto.triggers.focus ? 1 : 0,
         auto.triggers.caret ? 1 : 0,
+        auto.triggers.zoom_mark !== false ? 1 : 0,
         auto.scale,
         Math.max(0, Math.round(auto.hold_ms)) >>> 0,
         Math.max(0, Math.round(auto.min_gap_ms)) >>> 0,
