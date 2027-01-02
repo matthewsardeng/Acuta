@@ -368,8 +368,11 @@ fn build_workspace_from_project(
             crate::debug_viewer::media_url_for_token(&tok)
         });
 
+    let resolved_project_path = project_path
+        .canonicalize()
+        .unwrap_or_else(|_| project_path.to_path_buf());
     Ok(EditorProjectWorkspace {
-        project_path: project_path.to_string_lossy().into_owned(),
+        project_path: crate::export_manager::format_path_for_explorer(&resolved_project_path),
         recording_folder: display_dir,
         media_url,
         webcam_url,
@@ -511,8 +514,11 @@ fn summarize_project_file(
         _ => None,
     };
 
+    let resolved_project_path = project_path
+        .canonicalize()
+        .unwrap_or_else(|_| project_path.to_path_buf());
     ProjectSummary {
-        project_path: project_path.to_string_lossy().into_owned(),
+        project_path: crate::export_manager::format_path_for_explorer(&resolved_project_path),
         recording_path: project.recording_path.clone(),
         name: display_name,
         edit_count: project.edits.len(),

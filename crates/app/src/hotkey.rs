@@ -355,7 +355,7 @@ pub fn parse_hotkey(input: &str) -> Result<HotkeySpec, String> {
         }
         match part.to_ascii_lowercase().as_str() {
             "ctrl" | "control" => modifiers |= MOD_CONTROL_BIT,
-            "alt" => modifiers |= MOD_ALT_BIT,
+            "alt" | "option" | "opt" => modifiers |= MOD_ALT_BIT,
             "shift" => modifiers |= MOD_SHIFT_BIT,
             "win" | "super" | "meta" | "cmd" | "command" => modifiers |= MOD_WIN_BIT,
             other => {
@@ -742,6 +742,10 @@ mod tests {
         let space = parse_hotkey("Ctrl+Alt+Space").expect("parse Space");
         assert_eq!(space.vk, 0x20);
         assert_eq!(space.canonical(), "Ctrl+Alt+Space");
+
+        let opt = parse_hotkey("Cmd+Option+Z").expect("parse Cmd+Option+Z");
+        assert_eq!(opt.modifiers, MOD_WIN_BIT | MOD_ALT_BIT);
+        assert_eq!(opt.vk, u32::from(b'Z'));
     }
 
     #[test]
