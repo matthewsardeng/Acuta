@@ -24,7 +24,7 @@ https://github.com/user-attachments/assets/172478ef-04f1-4e86-82fc-1bd6ea194813
 
 ## Download and install
 
-Grab `v1.1.0` from [GitHub Releases](https://github.com/matthewsardeng/acuta/releases/latest) (checksums in `SHA256SUMS.txt`):
+Grab `v2.0.0` from [GitHub Releases](https://github.com/matthewsardeng/acuta/releases/latest) (checksums in `SHA256SUMS.txt`):
 
 <table>
   <thead>
@@ -37,12 +37,12 @@ Grab `v1.1.0` from [GitHub Releases](https://github.com/matthewsardeng/acuta/rel
   <tbody>
     <tr>
       <td><strong>Windows (x64)</strong></td>
-      <td><code>Acuta_1.1.0_x64-setup.exe</code>, <code>.msi</code></td>
+      <td><code>Acuta_2.0.0_x64-setup.exe</code>, <code>.msi</code></td>
       <td>FFmpeg and WebView2 bundled or auto-installed</td>
     </tr>
     <tr>
       <td><strong>macOS (Apple Silicon)</strong></td>
-      <td><code>Acuta_1.1.0_aarch64.dmg</code></td>
+      <td><code>Acuta_2.0.0_aarch64.dmg</code></td>
       <td>Run <code>brew install ffmpeg</code>; grant Screen Recording and Mic</td>
     </tr>
     <tr>

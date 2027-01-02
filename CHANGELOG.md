@@ -4,6 +4,29 @@ All notable changes to **Acuta** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2027-01-02
+
+Major Studio 2.0 release completing all four waves (M1 through M8) of `docs/V2_ROADMAP.md` while keeping Acuta's native Rust + Tauri 2 + SolidJS footprint, lossless single-matrix `Z_max` zoom, offline GPL-3.0 operation, and zero plain keystroke logging.
+
+### Added
+- **Wave 1: Studio Core (M1-M4):**
+  - Pro cursor physics (14-channel `motion-core`, sway, click bounce, loop-cursor blend, directional motion blur, constant size on zoom), multi-style SDF click effects (`ripple`, `double_ring`, `spotlight`, `burst`), live zoom markers (`Ctrl+Alt+Z` / `Alt+Cmd+Z`), and monochrome Light Theme (`:root[data-theme="light"]`).
+  - Aspect-ratio presets (`auto`, `16:9`, `9:16`, `1:1`, `4:5`, `4:3`), lossless WGSL source crop folded into the single matrix, per-side padding, studio wallpapers with OS desktop wallpaper import, and analytic WGSL device frames (`window_dark`, `window_light`, `browser`, `phone`).
+  - Per-range speed ramps with cubic Catmull-Rom audio time-remapping, real peak waveforms, RMS dBFS silence detection and auto-cut, and clip splitting.
+  - Source-pinned WGSL privacy masks (`pixelate`, `blur`, `solid`), vector callouts (`arrow`, `box`, `callout`) with SVG stroke-glyph overlay rasterization, and accessible timeline context menus (right-click and `Shift+F10`).
+- **Wave 2: Webcam PiP & Shortcut Caps (M5):**
+  - Synchronized WGSL webcam PiP overlay (circle, rounded-rect, square, mirror flip, crop zoom, auto-shrink/auto-dodge on zoom).
+  - Privacy-safe modifier-only shortcut cap HUD accepting modifier combinations and `Esc`/`F1`-`F12` only.
+- **Wave 3: Offline Captions & Project Library Hub (M6-M7):**
+  - On-device offline captions (`whisper-cli` integration with RMS energy VAD draft fallback and 16 kHz PCM16 WAV exporter), word-level burn-in styles (`minimal`, `highlight_word`, `boxed`), `.srt`/`.vtt` import/export, word seek chips, and non-destructive `Cut Phrase`.
+  - Native Project Library Hub (`Ctrl+O`) with cached FFmpeg thumbnails, search/filter/sort, duplicate, inline rename, delete (preserving source recordings), relink missing recordings, and external `.mp4`/`.mov`/`.m4v`/`.mkv`/`.webm` import.
+- **Wave 4: Headless Rust `wgpu` CLI & Local MCP Server (M8):**
+  - Pure Rust headless CLI (`acuta-cli`) supporting `render`, `inspect`, `projects`, `recordings`, `init`, `frame`, `zoom-mark`, `auto-zoom`, and `captions` with `--json` output.
+  - Local stdio JSON-RPC 2.0 MCP server (`acuta-mcp`) exposing 8 tools for agent automation without booting a GUI or browser.
+
+### Fixed
+- **Cross-Platform CI & Packaging:** Accepted `option`/`opt` hotkey modifier aliases and canonicalized macOS `DEFAULT_ZOOM_MARK_HOTKEY` (`Alt+Cmd+Z`), canonicalized `project_path` formatting across macOS `/var` vs `/private/var` symlinks, renamed the headless CLI binary to `acuta-cli` to avoid colliding with `recorder-app`'s `acuta`, and removed the broken runner-image `packages.microsoft.com` apt source in CI and Release workflows.
+
 ## [1.1.0] - 2026-12-28
 
 Cross-platform release adding macOS (Apple Silicon) and Linux (X11 and Wayland/Hyprland) support alongside Windows.
