@@ -5,12 +5,24 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag to publish (for example v2.0.0; required with source_run_id)"
+        required: false
+        type: string
+        default: ""
+      source_run_id:
+        description: "Existing release workflow run ID whose platform artifacts to publish without rebuilding"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
 
 jobs:
   build-windows-release:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.source_run_id == '' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -126,6 +138,7 @@ jobs:
           if-no-files-found: error
 
   build-macos-release:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.source_run_id == '' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -178,6 +191,7 @@ jobs:
           if-no-files-found: error
 
   build-linux-release:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.source_run_id == '' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -288,4 +302,77 @@ jobs:
             gh release edit "$TAG" --title "Acuta ${TAG}" --notes "$NOTES"
           else
             gh release create "$TAG" "${ASSETS[@]}" --title "Acuta ${TAG}" --notes "$NOTES"
+          fi
+
+  publish-existing-run:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run_id != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Validate dispatch inputs
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid or missing release_tag: '$RELEASE_TAG'" >&2
+            exit 1
+          fi
+          if [[ ! "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "Invalid source_run_id: '$SOURCE_RUN_ID'" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Download, flatten, and checksum platform artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets release-assets-flat
+          gh run download "$SOURCE_RUN_ID" --dir release-assets
+          for dir in acuta-windows-x64-installers acuta-macos-arm64-installers acuta-linux-x64-installers; do
+            if [ ! -d "release-assets/$dir" ]; then
+              echo "Missing expected artifact directory: $dir" >&2
+              exit 1
+            fi
+          done
+          find release-assets -type f -exec mv -t release-assets-flat {} +
+          (cd release-assets-flat && LC_ALL=C sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets-flat
+          cat release-assets-flat/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          ASSETS=(release-assets-flat/*)
+          if [ -f "docs/media/acuta-demo.mp4" ]; then
+            ASSETS+=("docs/media/acuta-demo.mp4")
+          fi
+          NOTES="## Acuta ${TAG}
+
+          Cross-platform release of **Acuta** for Windows, macOS, and Linux.
+
+          ### Assets
+          - **Windows:** NSIS (\`*-setup.exe\`) and WiX (\`*.msi\`) installers.
+          - **macOS:** Apple Silicon disk image (\`*.dmg\`).
+          - **Linux:** Debian (\`*.deb\`), AppImage (\`*.AppImage\`), and RPM (\`*.rpm\`) packages.
+          - **Checksums:** \`SHA256SUMS.txt\`.
+
+          Licensed under **GPL-3.0-only**. See \`CHANGELOG.md\` and \`THIRD_PARTY_NOTICES.md\` for details."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --title "Acuta ${TAG}" --notes "$NOTES"
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --latest --title "Acuta ${TAG}" --notes "$NOTES"
           fi
