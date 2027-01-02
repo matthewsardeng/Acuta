@@ -740,6 +740,13 @@ export interface ProjectSummary {
   name: string;
   edit_count: number;
   zoom_segment_count: number;
+  modified_ms?: number;
+  duration_us?: number;
+  width?: number;
+  height?: number;
+  recording_missing?: boolean;
+  imported?: boolean;
+  thumbnail_url?: string | null;
 }
 
 export interface EditorProjectWorkspace {

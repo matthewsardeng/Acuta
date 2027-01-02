@@ -365,6 +365,104 @@ pub(crate) fn list_projects(
 }
 
 #[tauri::command]
+pub(crate) async fn list_library_projects(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<project_store::ProjectSummary>, String> {
+    let recordings_dir = state.recordings_dir();
+    let registry = std::sync::Arc::clone(&state.media_registry);
+    run_blocking("list library projects", move || {
+        Ok(project_store::list_library_projects(
+            &recordings_dir,
+            &registry,
+            200,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn load_project_by_path(
+    project_path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::EditorProjectWorkspace, String> {
+    project_store::open_project_by_path(
+        Path::new(&project_path),
+        &state.recordings_dir(),
+        &state.media_registry,
+    )
+}
+
+#[tauri::command]
+pub(crate) fn duplicate_editor_project(
+    project_path: String,
+    new_name: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::ProjectSummary, String> {
+    project_store::duplicate_project(
+        Path::new(&project_path),
+        new_name.as_deref(),
+        &state.recordings_dir(),
+    )
+}
+
+#[tauri::command]
+pub(crate) fn rename_editor_project(
+    project_path: String,
+    new_name: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::ProjectSummary, String> {
+    project_store::rename_project(Path::new(&project_path), &new_name, &state.recordings_dir())
+}
+
+#[tauri::command]
+pub(crate) fn delete_editor_project(
+    project_path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    project_store::delete_project(Path::new(&project_path), &state.recordings_dir())
+}
+
+#[tauri::command]
+pub(crate) fn relink_editor_project(
+    project_path: String,
+    recording_folder: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::ProjectSummary, String> {
+    project_store::relink_project_recording(
+        Path::new(&project_path),
+        Path::new(&recording_folder),
+        &state.recordings_dir(),
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn import_external_video(
+    source_path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::EditorProjectWorkspace, String> {
+    let recordings_dir = state.recordings_dir();
+    let registry = std::sync::Arc::clone(&state.media_registry);
+    run_blocking("import external video", move || {
+        project_store::import_external_video(Path::new(&source_path), &recordings_dir, &registry)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn import_external_video_bytes(
+    file_name: String,
+    bytes: Vec<u8>,
+    state: tauri::State<'_, AppState>,
+) -> Result<project_store::EditorProjectWorkspace, String> {
+    let recordings_dir = state.recordings_dir();
+    let registry = std::sync::Arc::clone(&state.media_registry);
+    run_blocking("import external video bytes", move || {
+        project_store::import_external_video_bytes(&file_name, &bytes, &recordings_dir, &registry)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) fn load_editor_project(
     recording_folder: String,
     state: tauri::State<'_, AppState>,

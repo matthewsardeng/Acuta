@@ -316,7 +316,7 @@ describe("Design System Tokens & WCAG AA Contrast Audit", () => {
     expect(exportDialogSrc).toContain("prevFocus.focus()");
     expect(exportDialogSrc).toContain("<output");
 
-    expect(editorShellSrc).toContain("keyboardDisabled={showExportDialog()}");
+    expect(editorShellSrc).toMatch(/keyboardDisabled=\{showExportDialog\(\)/);
     expect(editorShellSrc).toContain('key === "e"');
     expect(editorShellSrc).toContain('<h1 class="editor-toolbar__title">');
     expect(editorShellSrc).toContain('role="alert"');

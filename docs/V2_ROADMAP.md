@@ -50,9 +50,9 @@ Acuta 2.0 closes every feature gap with Recordly 2.0 while amplifying what makes
 - [x] **Local speech-to-text:** Download-on-demand local transcription model running offline (`whisper-cli` integration with RMS energy VAD draft fallback and 16 kHz PCM16 WAV exporter).
 - [x] **Editable captions:** Word-level timing editing, animated burn-in styles (`minimal`, `highlight_word`, `boxed`) rendered in WebGPU preview and native `wgpu` export, `.srt`/`.vtt` import & export, and non-destructive transcript-assisted cut ranges (`Cut Phrase`).
 
-#### M7: Native Project Library Hub
-- **Project browser:** Thumbnail grid, search, sort, duplicate, rename, and relink missing recordings.
-- **External import:** Open existing MP4/MOV screen recordings directly in the editor.
+#### [x] M7: Native Project Library Hub
+- [x] **Project browser:** Thumbnail grid with cached FFmpeg thumbnails, search, filter (`All`, `Recordings`, `Imported`, `Missing`), sort, duplicate, inline rename, delete (preserving source recordings), and relink missing recordings.
+- [x] **External import:** Open existing MP4/MOV/M4V/MKV/WebM videos directly in the editor via file picker or local path import with automatic `ffprobe` metadata extraction and optional Opus audio extraction.
 
 ### Wave 4: Headless Rust `wgpu` CLI and Local MCP Server
 

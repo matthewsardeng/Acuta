@@ -76,6 +76,7 @@ import type {
   OfflineTranscriptionResult,
   PreviewIndexPayload,
   ProjectFile,
+  ProjectSummary,
   ProxyStatusEvent,
   RecordingFolderSummary,
   SettingsResponse,
@@ -144,8 +145,10 @@ import {
   formatLosslessZoom,
   resolveAspectDimensions,
 } from "../zoom";
+import { createSyntheticLibraryProjects } from "../libraryModel";
 import { ContextualInspector } from "./ContextualInspector";
 import { ExportDialog } from "./ExportDialog";
+import { ProjectLibraryModal } from "./ProjectLibraryModal";
 import { Timeline } from "./Timeline";
 import { ExportIcon, RedoIcon, UndoIcon } from "./icons/Icons";
 
@@ -232,6 +235,12 @@ export function EditorShell() {
     null,
   );
   const [showExportDialog, setShowExportDialog] = createSignal(false);
+  const [showLibraryModal, setShowLibraryModal] = createSignal(false);
+  const [libraryProjects, setLibraryProjects] = createSignal<
+    Array<ProjectSummary>
+  >([]);
+  const [libraryBusy, setLibraryBusy] = createSignal(false);
+  const [libraryNotice, setLibraryNotice] = createSignal<string | null>(null);
   const [exportStatus, setExportStatus] = createSignal<ExportJobStatus>(
     createIdleExportStatus(),
   );
@@ -1255,6 +1264,55 @@ export function EditorShell() {
     }
   };
 
+  const applyLoadedWorkspace = async (
+    ws: EditorProjectWorkspace,
+    gen: number,
+  ) => {
+    history.reset();
+    history.markSaved();
+    setWorkspace(ws);
+    setProject(ws.project);
+    setTelemetryTimeline(null);
+    setWaveforms([]);
+    setWebcamUrl(ws.webcam_url ?? null);
+    setCursorBitmapUrls({});
+    decodedCursorBitmaps.clear();
+    setSelection({ kind: "clip" });
+    setSaveStatus("saved");
+    setSaveError(null);
+    setHistoryTick((t) => t + 1);
+    if (tauri) {
+      void invokeCommand<TelemetryDebugSession>(
+        "load_telemetry_debug_session",
+        { folder: ws.recording_folder },
+      )
+        .then((session) => {
+          if (
+            gen === loadGeneration &&
+            workspace()?.recording_folder === ws.recording_folder
+          ) {
+            setTelemetryTimeline(session.timeline ?? null);
+            setCursorBitmapUrls(session.cursor_bitmap_urls ?? {});
+          }
+        })
+        .catch(() => {});
+      void invokeCommand<Array<AudioWaveformPeaks>>("load_audio_waveforms", {
+        recordingFolder: ws.recording_folder,
+        bucketCount: 600,
+      })
+        .then((peaks) => {
+          if (
+            gen === loadGeneration &&
+            workspace()?.recording_folder === ws.recording_folder
+          ) {
+            setWaveforms(peaks);
+          }
+        })
+        .catch(() => {});
+      await attachWebCodecsPipeline(ws.recording_folder, false, gen);
+    }
+  };
+
   const loadRecordingProject = async (recordingFolder: string) => {
     const gen = ++loadGeneration;
     await autosaver.flushNow();
@@ -1277,49 +1335,7 @@ export function EditorShell() {
       if (gen !== loadGeneration) {
         return;
       }
-      history.reset();
-      history.markSaved();
-      setWorkspace(ws);
-      setProject(ws.project);
-      setTelemetryTimeline(null);
-      setWaveforms([]);
-      setWebcamUrl(ws.webcam_url ?? null);
-      setCursorBitmapUrls({});
-      decodedCursorBitmaps.clear();
-      setSelection({ kind: "clip" });
-      setSaveStatus("saved");
-      setSaveError(null);
-      setHistoryTick((t) => t + 1);
-      if (tauri) {
-        void invokeCommand<TelemetryDebugSession>(
-          "load_telemetry_debug_session",
-          { folder: ws.recording_folder },
-        )
-          .then((session) => {
-            if (
-              gen === loadGeneration &&
-              workspace()?.recording_folder === ws.recording_folder
-            ) {
-              setTelemetryTimeline(session.timeline ?? null);
-              setCursorBitmapUrls(session.cursor_bitmap_urls ?? {});
-            }
-          })
-          .catch(() => {});
-        void invokeCommand<Array<AudioWaveformPeaks>>("load_audio_waveforms", {
-          recordingFolder: ws.recording_folder,
-          bucketCount: 600,
-        })
-          .then((peaks) => {
-            if (
-              gen === loadGeneration &&
-              workspace()?.recording_folder === ws.recording_folder
-            ) {
-              setWaveforms(peaks);
-            }
-          })
-          .catch(() => {});
-      }
-      await attachWebCodecsPipeline(ws.recording_folder, false, gen);
+      await applyLoadedWorkspace(ws, gen);
     } catch (error) {
       if (gen === loadGeneration) {
         setErrorMsg(String(error));
@@ -1328,6 +1344,273 @@ export function EditorShell() {
       if (gen === loadGeneration) {
         setLoading(false);
       }
+    }
+  };
+
+  const refreshLibraryProjects = async () => {
+    if (!tauri) {
+      setLibraryProjects((prev) =>
+        prev.length > 0 ? prev : createSyntheticLibraryProjects(),
+      );
+      return;
+    }
+    setLibraryBusy(true);
+    try {
+      const [items, recs] = await Promise.all([
+        invokeCommand<Array<ProjectSummary>>("list_library_projects"),
+        invokeCommand<Array<RecordingFolderSummary>>("list_recordings"),
+      ]);
+      setLibraryProjects(items);
+      setRecordings(recs);
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const openLibraryModal = () => {
+    setLibraryNotice(null);
+    setShowLibraryModal(true);
+    void refreshLibraryProjects();
+  };
+
+  const openLibraryItem = async (item: ProjectSummary) => {
+    if (item.recording_missing) {
+      setLibraryNotice(
+        "Relink this project to a valid recording folder first.",
+      );
+      return;
+    }
+    if (!tauri) {
+      setShowLibraryModal(false);
+      setLibraryNotice(null);
+      return;
+    }
+    const gen = ++loadGeneration;
+    await autosaver.flushNow();
+    if (gen !== loadGeneration) {
+      return;
+    }
+    disposePreviewEngine();
+    setLoading(true);
+    setLibraryBusy(true);
+    setErrorMsg(null);
+    setIsPlaying(false);
+    setCurrentTimeUs(0);
+    lastFullBakeKey = "";
+    setBakedTracks(null);
+    try {
+      const ws = item.project_path
+        ? await invokeCommand<EditorProjectWorkspace>("load_project_by_path", {
+            projectPath: item.project_path,
+          })
+        : await invokeCommand<EditorProjectWorkspace>("load_editor_project", {
+            recordingFolder: item.recording_path,
+          });
+      if (gen !== loadGeneration) {
+        return;
+      }
+      await applyLoadedWorkspace(ws, gen);
+      setShowLibraryModal(false);
+      setLibraryNotice(null);
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+      if (gen === loadGeneration) {
+        setLoading(false);
+      }
+    }
+  };
+
+  const duplicateLibraryProject = async (item: ProjectSummary) => {
+    if (!tauri) {
+      const copy: ProjectSummary = {
+        ...item,
+        project_path: `${item.project_path}.copy.${Date.now()}`,
+        name: `${item.name}_copy`,
+        modified_ms: Date.now(),
+      };
+      setLibraryProjects((prev) => [copy, ...prev]);
+      setLibraryNotice(`Duplicated ${item.name} (preview).`);
+      return;
+    }
+    setLibraryBusy(true);
+    try {
+      const created = await invokeCommand<ProjectSummary>(
+        "duplicate_editor_project",
+        { projectPath: item.project_path },
+      );
+      setLibraryNotice(`Duplicated as ${created.name}.`);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const renameLibraryProject = async (
+    item: ProjectSummary,
+    newName: string,
+  ) => {
+    if (!tauri) {
+      setLibraryProjects((prev) =>
+        prev.map((p) =>
+          p.project_path === item.project_path
+            ? { ...p, name: newName, modified_ms: Date.now() }
+            : p,
+        ),
+      );
+      setLibraryNotice(`Renamed to ${newName} (preview).`);
+      return;
+    }
+    setLibraryBusy(true);
+    try {
+      const renamed = await invokeCommand<ProjectSummary>(
+        "rename_editor_project",
+        { projectPath: item.project_path, newName },
+      );
+      const curWs = workspace();
+      if (curWs && curWs.project_path === item.project_path) {
+        setWorkspace({ ...curWs, project_path: renamed.project_path });
+      }
+      setLibraryNotice(`Renamed to ${renamed.name}.`);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const deleteLibraryProject = async (item: ProjectSummary) => {
+    if (!tauri) {
+      setLibraryProjects((prev) =>
+        prev.filter((p) => p.project_path !== item.project_path),
+      );
+      setLibraryNotice(`Deleted project ${item.name} (preview).`);
+      return;
+    }
+    setLibraryBusy(true);
+    try {
+      await invokeCommand("delete_editor_project", {
+        projectPath: item.project_path,
+      });
+      setLibraryNotice(`Deleted project ${item.name}. Recording preserved.`);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const relinkLibraryProject = async (
+    item: ProjectSummary,
+    recordingFolder: string,
+  ) => {
+    if (!tauri) {
+      setLibraryProjects((prev) =>
+        prev.map((p) =>
+          p.project_path === item.project_path
+            ? {
+                ...p,
+                recording_path: recordingFolder,
+                recording_missing: false,
+              }
+            : p,
+        ),
+      );
+      setLibraryNotice(`Relinked ${item.name} (preview).`);
+      return;
+    }
+    setLibraryBusy(true);
+    try {
+      await invokeCommand("relink_editor_project", {
+        projectPath: item.project_path,
+        recordingFolder,
+      });
+      setLibraryNotice(`Relinked ${item.name}.`);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const importExternalVideoFile = async (file: File) => {
+    if (!tauri) {
+      const stem = file.name.replace(/\.[^.]+$/, "") || "imported_clip";
+      setLibraryProjects((prev) => [
+        {
+          project_path: `synthetic://projects/imp_${Date.now()}.project.json`,
+          recording_path: `synthetic://imp_${stem}`,
+          name: stem,
+          edit_count: 1,
+          zoom_segment_count: 0,
+          modified_ms: Date.now(),
+          duration_us: 30_000_000,
+          width: 1920,
+          height: 1080,
+          recording_missing: false,
+          imported: true,
+          thumbnail_url: null,
+        },
+        ...prev,
+      ]);
+      setLibraryNotice(`Imported ${file.name} (preview).`);
+      return;
+    }
+    const gen = ++loadGeneration;
+    setLibraryBusy(true);
+    setLibraryNotice(`Importing ${file.name}...`);
+    try {
+      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+      const ws = await invokeCommand<EditorProjectWorkspace>(
+        "import_external_video_bytes",
+        { fileName: file.name, bytes },
+      );
+      if (gen !== loadGeneration) {
+        return;
+      }
+      await applyLoadedWorkspace(ws, gen);
+      setShowLibraryModal(false);
+      setLibraryNotice(null);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const importExternalVideoPath = async (sourcePath: string) => {
+    if (!tauri) {
+      setLibraryNotice("Path import requires the desktop app runtime.");
+      return;
+    }
+    const gen = ++loadGeneration;
+    setLibraryBusy(true);
+    setLibraryNotice("Importing video...");
+    try {
+      const ws = await invokeCommand<EditorProjectWorkspace>(
+        "import_external_video",
+        { sourcePath },
+      );
+      if (gen !== loadGeneration) {
+        return;
+      }
+      await applyLoadedWorkspace(ws, gen);
+      setShowLibraryModal(false);
+      setLibraryNotice(null);
+      await refreshLibraryProjects();
+    } catch (error) {
+      setLibraryNotice(String(error));
+    } finally {
+      setLibraryBusy(false);
     }
   };
 
@@ -2320,7 +2603,7 @@ export function EditorShell() {
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showExportDialog()) {
+      if (showExportDialog() || showLibraryModal()) {
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
@@ -2355,6 +2638,11 @@ export function EditorShell() {
       if (key === "e" && project()) {
         e.preventDefault();
         setShowExportDialog(true);
+        return;
+      }
+      if (key === "o") {
+        e.preventDefault();
+        openLibraryModal();
         return;
       }
     };
@@ -2439,6 +2727,14 @@ export function EditorShell() {
       <header class="editor-toolbar glass-surface">
         <div class="editor-toolbar__left">
           <h1 class="editor-toolbar__title">Acuta</h1>
+          <button
+            type="button"
+            class="bar-chip"
+            title="Open Project Library (Ctrl+O)"
+            onClick={openLibraryModal}
+          >
+            Library
+          </button>
           <Show when={recordings().length > 0}>
             <select
               class="debug-viewer__select"
@@ -2929,7 +3225,7 @@ export function EditorShell() {
           </section>
 
           <Timeline
-            keyboardDisabled={showExportDialog()}
+            keyboardDisabled={showExportDialog() || showLibraryModal()}
             durationUs={durationUs()}
             frameRateHint={workspace()?.frame_rate_hint ?? 60}
             currentTimeUs={currentTimeUs()}
@@ -3070,6 +3366,24 @@ export function EditorShell() {
           onResetStatus={() => setExportStatus(createIdleExportStatus())}
         />
       </Show>
+
+      <ProjectLibraryModal
+        open={showLibraryModal()}
+        items={libraryProjects()}
+        recordings={recordings()}
+        activeProjectPath={workspace()?.project_path ?? null}
+        busy={libraryBusy()}
+        notice={libraryNotice()}
+        onClose={() => setShowLibraryModal(false)}
+        onRefresh={refreshLibraryProjects}
+        onOpenItem={openLibraryItem}
+        onDuplicate={duplicateLibraryProject}
+        onRename={renameLibraryProject}
+        onDelete={deleteLibraryProject}
+        onRelink={relinkLibraryProject}
+        onImportFile={importExternalVideoFile}
+        onImportPath={importExternalVideoPath}
+      />
     </main>
   );
 }
