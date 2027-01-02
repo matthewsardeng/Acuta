@@ -20,7 +20,7 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         CliCommand::Version => {
-            println!("acuta {}", env!("CARGO_PKG_VERSION"));
+            println!("acuta-cli {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         CliCommand::Render { opts, json } => {

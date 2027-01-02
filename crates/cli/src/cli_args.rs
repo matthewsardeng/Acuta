@@ -55,16 +55,16 @@ pub fn usage_text() -> &'static str {
     "Acuta headless CLI (pure Rust wgpu)\n\
 \n\
 USAGE:\n\
-  acuta render <project.json> -o <output> [--recording <dir>] [--preset <id>] [--width W] [--height H] [--fps N] [--cq N] [--gif-max-width W] [--upscale off|catmull_rom|fsr1] [--json]\n\
-  acuta inspect <project.json> [--json]\n\
-  acuta projects [--dir <recordings_dir>] [--json]\n\
-  acuta recordings [--dir <recordings_dir>] [--json]\n\
-  acuta init <recording_dir> -o <project.json> [--json]\n\
-  acuta frame <project.json> [--aspect <preset>] [--padding N] [--radius N] [--device <kind>] [--bg #HEX] [--crop L,T,R,B] [--json]\n\
-  acuta zoom-mark <project.json> --at-ms <ms> [--duration-ms 1500] [--scale 1.5] [--json]\n\
-  acuta auto-zoom <project.json> [--scale 1.5] [--hold-ms 1200] [--min-gap-ms 600] [--allow-upscaling] [--json]\n\
-  acuta captions <project.json> --format srt|vtt -o <out>\n\
-  acuta --help | --version\n"
+  acuta-cli render <project.json> -o <output> [--recording <dir>] [--preset <id>] [--width W] [--height H] [--fps N] [--cq N] [--gif-max-width W] [--upscale off|catmull_rom|fsr1] [--json]\n\
+  acuta-cli inspect <project.json> [--json]\n\
+  acuta-cli projects [--dir <recordings_dir>] [--json]\n\
+  acuta-cli recordings [--dir <recordings_dir>] [--json]\n\
+  acuta-cli init <recording_dir> -o <project.json> [--json]\n\
+  acuta-cli frame <project.json> [--aspect <preset>] [--padding N] [--radius N] [--device <kind>] [--bg #HEX] [--crop L,T,R,B] [--json]\n\
+  acuta-cli zoom-mark <project.json> --at-ms <ms> [--duration-ms 1500] [--scale 1.5] [--json]\n\
+  acuta-cli auto-zoom <project.json> [--scale 1.5] [--hold-ms 1200] [--min-gap-ms 600] [--allow-upscaling] [--json]\n\
+  acuta-cli captions <project.json> --format srt|vtt -o <out>\n\
+  acuta-cli --help | --version\n"
 }
 
 fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
@@ -432,7 +432,9 @@ pub fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 output_path: output_path.ok_or_else(|| "captions requires -o <out>".to_string())?,
             })
         }
-        other => Err(format!("unknown command '{other}' (run `acuta --help`)")),
+        other => Err(format!(
+            "unknown command '{other}' (run `acuta-cli --help`)"
+        )),
     }
 }
 
