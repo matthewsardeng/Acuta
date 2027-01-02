@@ -56,6 +56,6 @@ Acuta 2.0 closes every feature gap with Recordly 2.0 while amplifying what makes
 
 ### Wave 4: Headless Rust `wgpu` CLI and Local MCP Server
 
-#### M8: Headless CLI and MCP Automation
-- **Headless renderer (`acuta render`):** Pure Rust `wgpu` export directly from `project.json` without booting a GUI or browser.
-- **Local MCP server (`acuta-mcp`):** Scripted recording, zoom-marking, framing, auto-zoom tuning, and export workflows for local agents.
+#### [x] M8: Headless CLI and MCP Automation
+- [x] **Headless renderer (`acuta render`):** Pure Rust `wgpu` export directly from `project.json` without booting a GUI or browser, plus `inspect`, `projects`, `recordings`, `init`, `frame`, `zoom-mark`, `auto-zoom`, and `captions` subcommands with `--json` output.
+- [x] **Local MCP server (`acuta-mcp`):** Newline-delimited stdio JSON-RPC 2.0 server exposing 8 tools (`list_recordings`, `list_projects`, `inspect_project`, `init_project`, `configure_framing`, `add_zoom_mark`, `tune_auto_zoom`, `render_project`).

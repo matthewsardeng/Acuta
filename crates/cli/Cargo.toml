@@ -1,0 +1,24 @@
+[package]
+name = "acuta-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "acuta"
+path = "src/bin/acuta.rs"
+
+[[bin]]
+name = "acuta-mcp"
+path = "src/bin/acuta-mcp.rs"
+
+[dependencies]
+export = { path = "../export" }
+motion-core = { path = "../motion-core" }
+render = { path = "../render" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+telemetry-format = { path = "../telemetry-format" }
+
+[lints]
+workspace = true
