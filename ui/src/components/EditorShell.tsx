@@ -40,6 +40,7 @@ import {
   updateFrameCommand,
   updatePrivacyMaskCommand,
   updateSpeedSegmentCommand,
+  updateWebcamCommand,
   updateZoomSegmentCommand,
 } from "../editorModel";
 import type {
@@ -73,6 +74,7 @@ import type {
   TelemetryDebugSession,
   TelemetryTimelineData,
   ThemePreference,
+  WebcamAssetInfo,
 } from "../ipc";
 import {
   applyThemePreference,
@@ -101,6 +103,12 @@ import {
 import { formatTimecodeUs } from "../telemetryDebugModel";
 import { getClipTrimBounds, resolvePlaybackSourceTime } from "../timelineModel";
 import {
+  DEFAULT_SHORTCUT_HUD_SETTINGS,
+  DEFAULT_WEBCAM_SETTINGS,
+  activeShortcutCapsAtUs,
+  resolveShortcutBadgePositions,
+} from "../webcamShortcutModel";
+import {
   WebGpuPreviewRenderer,
   computeCompositorUniforms,
   computeEffectiveCursorPx,
@@ -112,6 +120,7 @@ import type {
   CalloutOverlayPlacement,
   CompositorCursorInput,
   CompositorRippleInput,
+  ShortcutHudBadgeInput,
 } from "../webgpuPreview";
 import {
   clampZoomScaleToLossless,
@@ -193,6 +202,7 @@ export function EditorShell() {
   >({});
   const [cursorAtlasReady, setCursorAtlasReady] = createSignal(false);
   const [waveforms, setWaveforms] = createSignal<Array<AudioWaveformPeaks>>([]);
+  const [webcamUrl, setWebcamUrl] = createSignal<string | null>(null);
   const [bgImageReadyTick, setBgImageReadyTick] = createSignal(0);
   const [gpuRendererTick, setGpuRendererTick] = createSignal(0);
   const [bakedTracks, setBakedTracks] = createSignal<BakedMotionTracks | null>(
@@ -214,7 +224,9 @@ export function EditorShell() {
   const pendingCursorBitmapFetches = new Set<string>();
   let loadedBgImageUrl: string | null = null;
   let videoRef: HTMLVideoElement | undefined;
+  let webcamVideoRef: HTMLVideoElement | undefined;
   let webgpuCanvasRef: HTMLCanvasElement | undefined;
+  let webcamObjectUrl: string | null = null;
   let gpuRenderer: WebGpuPreviewRenderer | null = null;
   let gpuRendererCanvas: HTMLCanvasElement | null = null;
   let previewController: WebCodecsPreviewController | null = null;
@@ -310,6 +322,82 @@ export function EditorShell() {
   );
   let cropOverlayRef: HTMLDivElement | undefined;
   let overlayHandleRef: HTMLDivElement | undefined;
+  let webcamDragRef: HTMLDivElement | undefined;
+
+  const attachWebcamFile = (file: File) => {
+    const fileWithPath = file as File & { path?: string };
+    if (tauri && fileWithPath.path) {
+      void invokeCommand<WebcamAssetInfo>("register_webcam_video", {
+        path: fileWithPath.path,
+      })
+        .then((info) => {
+          setWebcamUrl(info.media_url);
+          dispatchCommand(
+            updateWebcamCommand(
+              { enabled: true, video_path: info.path },
+              "Attach webcam video",
+            ),
+          );
+        })
+        .catch((error: unknown) => setErrorMsg(String(error)));
+      return;
+    }
+    if (webcamObjectUrl) {
+      URL.revokeObjectURL(webcamObjectUrl);
+    }
+    webcamObjectUrl = URL.createObjectURL(file);
+    setWebcamUrl(webcamObjectUrl);
+    dispatchCommand(
+      updateWebcamCommand(
+        { enabled: true, video_path: file.name },
+        "Attach webcam video",
+      ),
+    );
+  };
+
+  const clearWebcamVideo = () => {
+    if (webcamObjectUrl) {
+      URL.revokeObjectURL(webcamObjectUrl);
+      webcamObjectUrl = null;
+    }
+    setWebcamUrl(null);
+    gpuRenderer?.clearWebcam();
+    dispatchCommand(
+      updateWebcamCommand({ video_path: null }, "Remove webcam video"),
+    );
+  };
+
+  const beginWebcamDrag = (ev: PointerEvent) => {
+    const box = webcamDragRef?.getBoundingClientRect();
+    if (!box || box.width <= 0 || box.height <= 0) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    const move = (m: PointerEvent) => {
+      const nx = Math.max(
+        0.05,
+        Math.min(0.95, (m.clientX - box.left) / box.width),
+      );
+      const ny = Math.max(
+        0.05,
+        Math.min(0.95, (m.clientY - box.top) / box.height),
+      );
+      dispatchCommand(
+        updateWebcamCommand(
+          { pos_x: nx, pos_y: ny },
+          "Move webcam PiP",
+          "webcam.drag",
+        ),
+      );
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
 
   const beginPrivacyMaskDrag = (
     maskId: string,
@@ -829,7 +917,33 @@ export function EditorShell() {
           const activeCallouts = activeAnnots.filter(
             (a) => a.kind === "callout" && a.text.trim().length > 0,
           );
-          const hasCalloutTex = activeCallouts.length > 0;
+          const hudCfg = {
+            ...DEFAULT_SHORTCUT_HUD_SETTINGS,
+            ...p?.shortcut_hud,
+          };
+          const activeCaps = activeShortcutCapsAtUs(hudCfg, tUs);
+          const wcCfg = {
+            ...DEFAULT_WEBCAM_SETTINGS,
+            ...p?.webcam,
+          };
+          if (
+            gpuRenderer &&
+            wcCfg.enabled &&
+            webcamVideoRef &&
+            webcamUrl() &&
+            webcamVideoRef.readyState >= 2
+          ) {
+            const targetSec = Math.max(
+              0,
+              tUs / 1_000_000 + (wcCfg.start_offset_ms || 0) / 1000,
+            );
+            if (Math.abs(webcamVideoRef.currentTime - targetSec) > 0.08) {
+              webcamVideoRef.currentTime = targetSec;
+            }
+            gpuRenderer.uploadWebcamSource(webcamVideoRef);
+          }
+          const hasCalloutTex =
+            activeCallouts.length > 0 || activeCaps.length > 0;
           if (gpuRenderer) {
             if (!hasCalloutTex) {
               gpuRenderer.clearOverlay();
@@ -895,12 +1009,27 @@ export function EditorShell() {
                     text: a.text,
                   };
                 });
-              const ovlKey = `${canvas.width}x${canvas.height}|${JSON.stringify(placements)}`;
+              const badgePos = resolveShortcutBadgePositions(
+                hudCfg.position,
+                canvas.width,
+                canvas.height,
+              );
+              const badges: Array<ShortcutHudBadgeInput> = activeCaps.map(
+                (c) => ({
+                  label: c.event.label,
+                  x: badgePos.x,
+                  y: badgePos.y,
+                  fontSizePx: hudCfg.font_size_px,
+                  opacity: c.opacity,
+                }),
+              );
+              const ovlKey = `${canvas.width}x${canvas.height}|${JSON.stringify(placements)}|${JSON.stringify(badges)}`;
               const rgba = rasterizeCalloutOverlayCanvas(
                 canvas.width,
                 canvas.height,
                 [oU[4], oU[5], oU[6], oU[7]],
                 placements,
+                badges,
               );
               if (rgba) {
                 gpuRenderer.setOverlayRgba(
@@ -928,6 +1057,7 @@ export function EditorShell() {
               privacyMasks: activeMasks,
               annotations: activeAnnots,
               hasCalloutOverlayTex: hasCalloutTex,
+              webcam: wcCfg,
               isStatic: true,
               upscaleMode,
             };
@@ -1043,6 +1173,7 @@ export function EditorShell() {
             privacyMasks: activeMasks,
             annotations: activeAnnots,
             hasCalloutOverlayTex: hasCalloutTex,
+            webcam: wcCfg,
             isStatic: staticHold,
             upscaleMode,
           };
@@ -1100,6 +1231,7 @@ export function EditorShell() {
       setProject(ws.project);
       setTelemetryTimeline(null);
       setWaveforms([]);
+      setWebcamUrl(ws.webcam_url ?? null);
       setCursorBitmapUrls({});
       decodedCursorBitmaps.clear();
       setSelection({ kind: "clip" });
@@ -1930,6 +2062,8 @@ export function EditorShell() {
       cursor: p?.cursor ?? null,
       masks: p?.privacy_masks ?? [],
       annots: p?.annotations ?? [],
+      webcam: p?.webcam ?? null,
+      hud: p?.shortcut_hud ?? null,
     });
   });
 
@@ -2072,6 +2206,10 @@ export function EditorShell() {
       }
       void flushSave();
       autosaver.cancel();
+      if (webcamObjectUrl) {
+        URL.revokeObjectURL(webcamObjectUrl);
+        webcamObjectUrl = null;
+      }
       stopSyntheticExport();
       disposePreviewEngine();
       audioEngine.dispose();
@@ -2409,6 +2547,46 @@ export function EditorShell() {
                       aria-label="WebGPU compositor preview canvas"
                     />
                   </Show>
+                  <Show when={webcamUrl()}>
+                    {(url) => (
+                      <video
+                        ref={webcamVideoRef}
+                        src={url()}
+                        class="hidden-webcam-source"
+                        muted
+                        playsinline
+                        preload="auto"
+                      />
+                    )}
+                  </Show>
+                  <Show when={selection().kind === "webcam" && project()}>
+                    {(p) => {
+                      const wc = () => ({
+                        ...DEFAULT_WEBCAM_SETTINGS,
+                        ...p().webcam,
+                      });
+                      return (
+                        <div
+                          ref={webcamDragRef}
+                          class="preview-overlay-handles"
+                          aria-label="Webcam position handle"
+                        >
+                          <button
+                            type="button"
+                            class="preview-webcam-handle"
+                            aria-label="Drag webcam PiP position"
+                            style={{
+                              left: `${wc().pos_x * 100}%`,
+                              top: `${wc().pos_y * 100}%`,
+                            }}
+                            onPointerDown={beginWebcamDrag}
+                          >
+                            PiP
+                          </button>
+                        </div>
+                      );
+                    }}
+                  </Show>
                   <Show when={cropEditMode() && project()}>
                     {(p) => {
                       const crop = () =>
@@ -2596,6 +2774,9 @@ export function EditorShell() {
             waveforms={waveforms()}
             clickTimestampsUs={workspace()?.click_timestamps_us ?? []}
             zoomMarkTimestampsUs={zoomMarkTimestampsUs()}
+            shortcutCapTimestampsUs={(
+              project()?.shortcut_hud?.events ?? []
+            ).map((ev) => ev.t_us)}
             losslessZoomLimit={losslessZoomLimit()}
             selection={selection()}
             onSelect={setSelection}
@@ -2678,6 +2859,11 @@ export function EditorShell() {
           wallpaperNotice={wallpaperNotice()}
           onDetectSilences={detectAudioSilences}
           onCutSilences={applySilenceCuts}
+          hasWebcamVideo={Boolean(webcamUrl())}
+          onAttachWebcamFile={attachWebcamFile}
+          onClearWebcamVideo={clearWebcamVideo}
+          onSeek={seekToUs}
+          currentTimeUs={currentTimeUs()}
         />
       </div>
 

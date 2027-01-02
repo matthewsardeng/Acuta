@@ -309,6 +309,7 @@ pub enum MarkerKind {
     UipiElevated,
     DrmProtected,
     ZoomMark,
+    ShortcutCap,
     #[serde(other)]
     Unknown,
 }

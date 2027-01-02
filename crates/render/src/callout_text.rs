@@ -12,6 +12,15 @@ pub struct CalloutTextPlacement {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShortcutCapBadge {
+    pub label: String,
+    pub x: f32,
+    pub y: f32,
+    pub font_size_px: f32,
+    pub opacity: f32,
+}
+
 fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
     for &b in bytes {
         *hash ^= u64::from(b);
@@ -24,6 +33,16 @@ pub fn callout_placements_hash(
     out_h: u32,
     content_rect: [f32; 4],
     placements: &[CalloutTextPlacement],
+) -> u64 {
+    overlay_hud_hash(out_w, out_h, content_rect, placements, &[])
+}
+
+pub fn overlay_hud_hash(
+    out_w: u32,
+    out_h: u32,
+    content_rect: [f32; 4],
+    placements: &[CalloutTextPlacement],
+    badges: &[ShortcutCapBadge],
 ) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     fnv1a_update(&mut h, &out_w.to_le_bytes());
@@ -40,6 +59,14 @@ pub fn callout_placements_hash(
         fnv1a_update(&mut h, &[0xFF]);
         fnv1a_update(&mut h, p.text.as_bytes());
         fnv1a_update(&mut h, &[0xFE]);
+    }
+    fnv1a_update(&mut h, &(badges.len() as u32).to_le_bytes());
+    for b in badges {
+        for v in [b.x, b.y, b.font_size_px, b.opacity] {
+            fnv1a_update(&mut h, &v.to_bits().to_le_bytes());
+        }
+        fnv1a_update(&mut h, b.label.as_bytes());
+        fnv1a_update(&mut h, &[0xFD]);
     }
     h
 }
@@ -175,6 +202,17 @@ pub fn rasterize_callout_overlay(
     content_rect: [f32; 4],
     placements: &[CalloutTextPlacement],
 ) -> Result<Vec<u8>, String> {
+    rasterize_overlay_with_hud(out_w, out_h, content_rect, placements, &[])
+}
+
+/// Rasterizes callout text and modifier-only shortcut cap HUD badges into a premultiplied RGBA8 buffer.
+pub fn rasterize_overlay_with_hud(
+    out_w: u32,
+    out_h: u32,
+    content_rect: [f32; 4],
+    placements: &[CalloutTextPlacement],
+    badges: &[ShortcutCapBadge],
+) -> Result<Vec<u8>, String> {
     let w = out_w.max(1);
     let h = out_h.max(1);
     let expected_len = (w as usize) * (h as usize) * 4;
@@ -182,7 +220,11 @@ pub fn rasterize_callout_overlay(
         .iter()
         .filter(|p| !p.text.trim().is_empty() && p.width > 4.0 && p.height > 4.0)
         .collect();
-    if active.is_empty() {
+    let active_badges: Vec<&ShortcutCapBadge> = badges
+        .iter()
+        .filter(|b| !b.label.trim().is_empty() && b.opacity > 0.01)
+        .collect();
+    if active.is_empty() && active_badges.is_empty() {
         return Ok(vec![0u8; expected_len]);
     }
 
@@ -191,42 +233,119 @@ pub fn rasterize_callout_overlay(
         svg,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#
     );
-    let _ = writeln!(
-        svg,
-        r#"<defs><clipPath id="c"><rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}"/></clipPath></defs>"#,
-        content_rect[0],
-        content_rect[1],
-        content_rect[2].max(0.0),
-        content_rect[3].max(0.0)
-    );
-    svg.push_str(r#"<g clip-path="url(#c)">"#);
+    if !active.is_empty() {
+        let _ = writeln!(
+            svg,
+            r#"<defs><clipPath id="c"><rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}"/></clipPath></defs>"#,
+            content_rect[0],
+            content_rect[1],
+            content_rect[2].max(0.0),
+            content_rect[3].max(0.0)
+        );
+        svg.push_str(r#"<g clip-path="url(#c)">"#);
 
-    for p in active {
-        let pad_x = 12.0f32.min(p.width * 0.14);
-        let pad_y = 8.0f32.min(p.height * 0.14);
-        let inner_w = (p.width - pad_x * 2.0).max(8.0);
-        let inner_h = (p.height - pad_y * 2.0).max(8.0);
-        let font_px = p.font_size_px.clamp(10.0, 54.0);
-        let glyph_scale = font_px / 12.0;
-        let advance_x = 10.0 * glyph_scale * 0.86;
-        let line_h = font_px * 1.28;
-        let max_chars = (inner_w / advance_x.max(1.0)).floor() as usize;
-        let lines = wrap_text_lines(&p.text, max_chars);
-        let max_lines = ((inner_h / line_h).floor() as usize).max(1);
-        let shown: Vec<&String> = lines.iter().take(max_lines).collect();
-        if shown.is_empty() {
+        for p in active {
+            let pad_x = 12.0f32.min(p.width * 0.14);
+            let pad_y = 8.0f32.min(p.height * 0.14);
+            let inner_w = (p.width - pad_x * 2.0).max(8.0);
+            let inner_h = (p.height - pad_y * 2.0).max(8.0);
+            let font_px = p.font_size_px.clamp(10.0, 54.0);
+            let glyph_scale = font_px / 12.0;
+            let advance_x = 10.0 * glyph_scale * 0.86;
+            let line_h = font_px * 1.28;
+            let max_chars = (inner_w / advance_x.max(1.0)).floor() as usize;
+            let lines = wrap_text_lines(&p.text, max_chars);
+            let max_lines = ((inner_h / line_h).floor() as usize).max(1);
+            let shown: Vec<&String> = lines.iter().take(max_lines).collect();
+            if shown.is_empty() {
+                continue;
+            }
+            let block_h = shown.len() as f32 * line_h - (line_h - font_px);
+            let start_y = p.y + (p.height - block_h) * 0.5;
+            let stroke_w = (font_px * 0.115).max(1.35);
+            let color = sanitize_hex_color(&p.color_hex);
+
+            for (li, line) in shown.iter().enumerate() {
+                let line_w = line.chars().count() as f32 * advance_x;
+                let start_x = p.x + (p.width - line_w) * 0.5;
+                let ly = start_y + li as f32 * line_h;
+                for (ci, ch) in line.chars().enumerate() {
+                    let d = stroke_glyph_path(ch);
+                    if d.is_empty() {
+                        continue;
+                    }
+                    let gx = start_x + ci as f32 * advance_x;
+                    let _ = writeln!(
+                        svg,
+                        r#"<path d="{d}" transform="translate({gx:.2},{ly:.2}) scale({glyph_scale:.4})" fill="none" stroke="{color}" stroke-width="{:.3}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+                        stroke_w / glyph_scale.max(1e-4)
+                    );
+                }
+            }
+        }
+        svg.push_str("</g>");
+    }
+
+    for b in active_badges {
+        let tokens: Vec<&str> = b
+            .label
+            .split('+')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if tokens.is_empty() {
             continue;
         }
-        let block_h = shown.len() as f32 * line_h - (line_h - font_px);
-        let start_y = p.y + (p.height - block_h) * 0.5;
+        let op = b.opacity.clamp(0.0, 1.0);
+        let font_px = b.font_size_px.clamp(12.0, 36.0);
+        let glyph_scale = font_px / 12.0;
+        let advance_x = 10.0 * glyph_scale * 0.86;
+        let key_pad_x = font_px * 0.62;
+        let key_h = font_px * 1.9;
+        let key_gap = font_px * 0.45;
+        let cap_pad_x = font_px * 0.5;
+        let cap_pad_y = font_px * 0.35;
         let stroke_w = (font_px * 0.115).max(1.35);
-        let color = sanitize_hex_color(&p.color_hex);
 
-        for (li, line) in shown.iter().enumerate() {
-            let line_w = line.chars().count() as f32 * advance_x;
-            let start_x = p.x + (p.width - line_w) * 0.5;
-            let ly = start_y + li as f32 * line_h;
-            for (ci, ch) in line.chars().enumerate() {
+        let key_widths: Vec<f32> = tokens
+            .iter()
+            .map(|t| (t.chars().count() as f32 * advance_x + key_pad_x * 2.0).max(key_h))
+            .collect();
+        let keys_total_w: f32 =
+            key_widths.iter().sum::<f32>() + key_gap * (tokens.len().saturating_sub(1) as f32);
+        let cap_w = keys_total_w + cap_pad_x * 2.0;
+        let cap_h = key_h + cap_pad_y * 2.0;
+        let cx = b.x.clamp(
+            cap_w * 0.5 + 8.0,
+            (w as f32 - cap_w * 0.5 - 8.0).max(cap_w * 0.5),
+        );
+        let cy = b.y.clamp(
+            cap_h * 0.5 + 8.0,
+            (h as f32 - cap_h * 0.5 - 8.0).max(cap_h * 0.5),
+        );
+        let cap_x = cx - cap_w * 0.5;
+        let cap_y = cy - cap_h * 0.5;
+
+        let _ = writeln!(svg, r#"<g opacity="{op:.3}">"#);
+        let _ = writeln!(
+            svg,
+            r#"<rect x="{cap_x:.2}" y="{cap_y:.2}" width="{cap_w:.2}" height="{cap_h:.2}" rx="{:.2}" fill="rgb(17,18,20)" fill-opacity="0.90" stroke="rgb(255,255,255)" stroke-opacity="0.32" stroke-width="1.2"/>"#,
+            cap_h * 0.28
+        );
+
+        let mut cur_x = cap_x + cap_pad_x;
+        let key_y = cap_y + cap_pad_y;
+        let text_y = key_y + (key_h - font_px) * 0.5;
+        for (i, tok) in tokens.iter().enumerate() {
+            let kw = key_widths[i];
+            let _ = writeln!(
+                svg,
+                r#"<rect x="{cur_x:.2}" y="{key_y:.2}" width="{kw:.2}" height="{key_h:.2}" rx="{:.2}" fill="rgb(32,33,38)" stroke="rgb(255,255,255)" stroke-opacity="0.68" stroke-width="1.2"/>"#,
+                key_h * 0.22
+            );
+            let text_w = tok.chars().count() as f32 * advance_x;
+            let start_x = cur_x + (kw - text_w) * 0.5;
+            for (ci, ch) in tok.chars().enumerate() {
                 let d = stroke_glyph_path(ch);
                 if d.is_empty() {
                     continue;
@@ -234,14 +353,16 @@ pub fn rasterize_callout_overlay(
                 let gx = start_x + ci as f32 * advance_x;
                 let _ = writeln!(
                     svg,
-                    r#"<path d="{d}" transform="translate({gx:.2},{ly:.2}) scale({glyph_scale:.4})" fill="none" stroke="{color}" stroke-width="{:.3}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+                    r#"<path d="{d}" transform="translate({gx:.2},{text_y:.2}) scale({glyph_scale:.4})" fill="none" stroke="rgb(255,255,255)" stroke-width="{:.3}" stroke-linecap="round" stroke-linejoin="round"/>"#,
                     stroke_w / glyph_scale.max(1e-4)
                 );
             }
+            cur_x += kw + key_gap;
         }
+        svg.push_str("</g>");
     }
 
-    svg.push_str("</g></svg>");
+    svg.push_str("</svg>");
 
     let opts = usvg::Options::default();
     let tree =
@@ -292,5 +413,32 @@ mod tests {
             .filter(|px| px[3] > 64)
             .count();
         assert!(opaque > 40, "expected visible glyph pixels, got {opaque}");
+    }
+
+    #[test]
+    fn shortcut_hud_badge_rasterizes_and_affects_hash() {
+        let badges = vec![ShortcutCapBadge {
+            label: "Ctrl+Shift+P".to_string(),
+            x: 160.0,
+            y: 48.0,
+            font_size_px: 18.0,
+            opacity: 1.0,
+        }];
+        let h_empty = overlay_hud_hash(320, 96, [0.0, 0.0, 320.0, 96.0], &[], &[]);
+        let h_badge = overlay_hud_hash(320, 96, [0.0, 0.0, 320.0, 96.0], &[], &badges);
+        assert_ne!(h_empty, h_badge);
+
+        let buf = rasterize_overlay_with_hud(320, 96, [0.0, 0.0, 320.0, 96.0], &[], &badges)
+            .expect("rasterize badge");
+        let opaque = buf
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 64)
+            .count();
+        assert!(
+            opaque > 200,
+            "expected visible shortcut badge pixels, got {opaque}"
+        );
     }
 }

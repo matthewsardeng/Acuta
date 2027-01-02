@@ -495,6 +495,68 @@ impl Default for AnnotationOverlayParams {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum WebcamShape {
+    #[default]
+    None = 0,
+    Circle = 1,
+    RoundedRect = 2,
+    Square = 3,
+}
+
+impl WebcamShape {
+    pub fn as_f32(self) -> f32 {
+        self as u8 as f32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum WebcamZoomBehavior {
+    Keep = 0,
+    #[default]
+    Shrink = 1,
+    Dodge = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WebcamOverlayParams {
+    pub enabled: bool,
+    pub shape: WebcamShape,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub size_ratio: f32,
+    pub corner_radius_px: f32,
+    pub mirror_x: bool,
+    pub crop_zoom: f32,
+    pub border_width_px: f32,
+    pub border_color_linear: [f32; 3],
+    pub shadow_opacity: f32,
+    pub zoom_behavior: WebcamZoomBehavior,
+    pub shrink_scale: f32,
+}
+
+impl Default for WebcamOverlayParams {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            shape: WebcamShape::Circle,
+            pos_x: 0.88,
+            pos_y: 0.84,
+            size_ratio: 0.22,
+            corner_radius_px: 18.0,
+            mirror_x: true,
+            crop_zoom: 1.0,
+            border_width_px: 2.0,
+            border_color_linear: [1.0, 1.0, 1.0],
+            shadow_opacity: 0.45,
+            zoom_behavior: WebcamZoomBehavior::Shrink,
+            shrink_scale: 0.65,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompositorParams {
     pub src_width: u32,
@@ -535,6 +597,8 @@ pub struct CompositorParams {
 
     pub has_callout_overlay_tex: bool,
 
+    pub webcam: WebcamOverlayParams,
+
     pub is_static: bool,
 
     pub max_mip: u32,
@@ -568,6 +632,7 @@ impl Default for CompositorParams {
             annotations: [AnnotationOverlayParams::default(); MAX_ANNOTATIONS],
             annotation_count: 0,
             has_callout_overlay_tex: false,
+            webcam: WebcamOverlayParams::default(),
             is_static: true,
             max_mip: 0,
             upscale_mode: UpscaleMode::CatmullRom,
@@ -605,13 +670,16 @@ pub struct CompositorUniforms {
     pub annot_geom: [[f32; 4]; MAX_ANNOTATIONS],
     pub annot_style: [[f32; 4]; MAX_ANNOTATIONS],
     pub annot_color: [[f32; 4]; MAX_ANNOTATIONS],
+    pub webcam_rect: [f32; 4],
+    pub webcam_style: [f32; 4],
+    pub webcam_border: [f32; 4],
 }
 
 impl CompositorUniforms {
-    pub const BYTE_SIZE: usize = 704;
+    pub const BYTE_SIZE: usize = 752;
 
-    pub fn to_f32_array(&self) -> [f32; 176] {
-        let mut out = [0.0f32; 176];
+    pub fn to_f32_array(&self) -> [f32; 188] {
+        let mut out = [0.0f32; 188];
         let header: [[f32; 4]; 20] = [
             self.dims,
             self.content_rect,
@@ -651,6 +719,9 @@ impl CompositorUniforms {
                 cursor += 4;
             }
         }
+        out[176..180].copy_from_slice(&self.webcam_rect);
+        out[180..184].copy_from_slice(&self.webcam_style);
+        out[184..188].copy_from_slice(&self.webcam_border);
         out
     }
 
@@ -926,6 +997,67 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
         ];
     }
 
+    let wc = params.webcam;
+    let (webcam_rect, webcam_style, webcam_border, webcam_shadow_opacity) =
+        if wc.enabled && wc.shape != WebcamShape::None {
+            let short_edge = out_w.min(out_h);
+            let mut diam = short_edge * wc.size_ratio.clamp(0.10, 0.45);
+            let mut px_norm = wc.pos_x.clamp(0.0, 1.0);
+            let py_norm = wc.pos_y.clamp(0.0, 1.0);
+            let zoom_t = ((zoom - 1.0) / 0.5).clamp(0.0, 1.0);
+            match wc.zoom_behavior {
+                WebcamZoomBehavior::Shrink => {
+                    let s = wc.shrink_scale.clamp(0.35, 1.0);
+                    diam *= 1.0 + (s - 1.0) * zoom_t;
+                }
+                WebcamZoomBehavior::Dodge => {
+                    if zoom_t > 0.05
+                        && (px_norm - params.center_norm_x.clamp(0.0, 1.0)).abs() < 0.35
+                        && (py_norm - params.center_norm_y.clamp(0.0, 1.0)).abs() < 0.35
+                    {
+                        let target_x = 1.0 - px_norm;
+                        px_norm += (target_x - px_norm) * zoom_t;
+                    }
+                }
+                WebcamZoomBehavior::Keep => {}
+            }
+            let pip_h = diam.max(16.0);
+            let pip_w = if wc.shape == WebcamShape::RoundedRect {
+                (pip_h * (4.0 / 3.0)).min(out_w - 24.0).max(16.0)
+            } else {
+                pip_h
+            };
+            let margin = 12.0f32.min(out_w.min(out_h) * 0.05);
+            let cx_out = px_norm * out_w;
+            let cy_out = py_norm * out_h;
+            let rx = (cx_out - pip_w * 0.5).clamp(margin, (out_w - pip_w - margin).max(margin));
+            let ry = (cy_out - pip_h * 0.5).clamp(margin, (out_h - pip_h - margin).max(margin));
+            let radius = match wc.shape {
+                WebcamShape::Circle => pip_h.min(pip_w) * 0.5,
+                WebcamShape::RoundedRect => wc.corner_radius_px.clamp(0.0, pip_h.min(pip_w) * 0.5),
+                WebcamShape::Square => 6.0f32.min(pip_h.min(pip_w) * 0.2),
+                WebcamShape::None => 0.0,
+            };
+            (
+                [rx, ry, pip_w, pip_h],
+                [
+                    wc.shape.as_f32(),
+                    radius,
+                    if wc.mirror_x { 1.0 } else { 0.0 },
+                    wc.crop_zoom.clamp(1.0, 2.5),
+                ],
+                [
+                    wc.border_color_linear[0].clamp(0.0, 1.0),
+                    wc.border_color_linear[1].clamp(0.0, 1.0),
+                    wc.border_color_linear[2].clamp(0.0, 1.0),
+                    wc.border_width_px.clamp(0.0, 12.0),
+                ],
+                wc.shadow_opacity.clamp(0.0, 1.0),
+            )
+        } else {
+            ([0.0; 4], [0.0; 4], [0.0; 4], 0.0)
+        };
+
     CompositorUniforms {
         dims: [src_w, src_h, out_w, out_h],
         content_rect: [content_x, content_y, content_w, content_h],
@@ -993,7 +1125,7 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
             } else {
                 0.0
             },
-            0.0,
+            webcam_shadow_opacity,
         ],
         mask_rects,
         mask_styles,
@@ -1001,6 +1133,9 @@ pub fn compute_compositor_uniforms(params: CompositorParams) -> CompositorUnifor
         annot_geom,
         annot_style,
         annot_color,
+        webcam_rect,
+        webcam_style,
+        webcam_border,
     }
 }
 
@@ -1063,12 +1198,50 @@ mod tests {
     }
 
     #[test]
-    fn uniforms_struct_is_exact_704_bytes_for_wgsl_alignment() {
+    fn uniforms_struct_is_exact_752_bytes_for_wgsl_alignment() {
         assert_eq!(
             std::mem::size_of::<CompositorUniforms>(),
             CompositorUniforms::BYTE_SIZE
         );
-        assert_eq!(CompositorUniforms::BYTE_SIZE, 704);
+        assert_eq!(CompositorUniforms::BYTE_SIZE, 752);
+    }
+
+    #[test]
+    fn webcam_pip_shrink_and_dodge_adjust_rect_on_zoom() {
+        let base_wc = WebcamOverlayParams {
+            enabled: true,
+            shape: WebcamShape::Circle,
+            pos_x: 0.88,
+            pos_y: 0.84,
+            size_ratio: 0.22,
+            zoom_behavior: WebcamZoomBehavior::Shrink,
+            shrink_scale: 0.65,
+            ..Default::default()
+        };
+        let u1 = compute_compositor_uniforms(CompositorParams {
+            zoom_scale: 1.0,
+            webcam: base_wc,
+            ..Default::default()
+        });
+        let u2 = compute_compositor_uniforms(CompositorParams {
+            zoom_scale: 2.0,
+            webcam: base_wc,
+            ..Default::default()
+        });
+        assert!(u2.webcam_rect[2] < u1.webcam_rect[2] * 0.7);
+        assert_eq!(u2.webcam_style[0], 1.0);
+
+        let u_dodge = compute_compositor_uniforms(CompositorParams {
+            zoom_scale: 2.0,
+            center_norm_x: 0.86,
+            center_norm_y: 0.82,
+            webcam: WebcamOverlayParams {
+                zoom_behavior: WebcamZoomBehavior::Dodge,
+                ..base_wc
+            },
+            ..Default::default()
+        });
+        assert!(u_dodge.webcam_rect[0] < 400.0);
     }
 
     #[test]

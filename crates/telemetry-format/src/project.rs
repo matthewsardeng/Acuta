@@ -105,6 +105,246 @@ pub struct AnnotationItem {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebcamShape {
+    #[default]
+    Circle,
+    RoundedRect,
+    Square,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebcamZoomBehavior {
+    Keep,
+    #[default]
+    Shrink,
+    Dodge,
+    #[serde(other)]
+    Unknown,
+}
+
+fn default_webcam_pos_x() -> f64 {
+    0.88
+}
+
+fn default_webcam_pos_y() -> f64 {
+    0.84
+}
+
+fn default_webcam_size_ratio() -> f64 {
+    0.22
+}
+
+fn default_webcam_corner_radius() -> f64 {
+    18.0
+}
+
+fn default_webcam_crop_zoom() -> f64 {
+    1.0
+}
+
+fn default_webcam_border_width() -> f64 {
+    2.0
+}
+
+fn default_webcam_shadow_opacity() -> f64 {
+    0.45
+}
+
+fn default_webcam_shrink_scale() -> f64 {
+    0.65
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebcamSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_path: Option<String>,
+    pub start_offset_ms: i64,
+    pub shape: WebcamShape,
+    #[serde(default = "default_webcam_pos_x")]
+    pub pos_x: f64,
+    #[serde(default = "default_webcam_pos_y")]
+    pub pos_y: f64,
+    #[serde(default = "default_webcam_size_ratio")]
+    pub size_ratio: f64,
+    #[serde(default = "default_webcam_corner_radius")]
+    pub corner_radius_px: f64,
+    #[serde(default = "default_true")]
+    pub mirror_x: bool,
+    #[serde(default = "default_webcam_crop_zoom")]
+    pub crop_zoom: f64,
+    #[serde(default = "default_webcam_border_width")]
+    pub border_width_px: f64,
+    #[serde(default = "default_annotation_color")]
+    pub border_color: String,
+    #[serde(default = "default_webcam_shadow_opacity")]
+    pub shadow_opacity: f64,
+    pub zoom_behavior: WebcamZoomBehavior,
+    #[serde(default = "default_webcam_shrink_scale")]
+    pub shrink_scale: f64,
+}
+
+impl Default for WebcamSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            video_path: None,
+            start_offset_ms: 0,
+            shape: WebcamShape::Circle,
+            pos_x: default_webcam_pos_x(),
+            pos_y: default_webcam_pos_y(),
+            size_ratio: default_webcam_size_ratio(),
+            corner_radius_px: default_webcam_corner_radius(),
+            mirror_x: true,
+            crop_zoom: default_webcam_crop_zoom(),
+            border_width_px: default_webcam_border_width(),
+            border_color: default_annotation_color(),
+            shadow_opacity: default_webcam_shadow_opacity(),
+            zoom_behavior: WebcamZoomBehavior::Shrink,
+            shrink_scale: default_webcam_shrink_scale(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortcutHudPosition {
+    #[default]
+    BottomCenter,
+    BottomLeft,
+    BottomRight,
+    TopCenter,
+    #[serde(other)]
+    Unknown,
+}
+
+fn default_shortcut_duration_ms() -> u32 {
+    1_400
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutCapEvent {
+    pub id: String,
+    pub t_us: u64,
+    #[serde(default = "default_shortcut_duration_ms")]
+    pub duration_ms: u32,
+    pub label: String,
+}
+
+fn default_shortcut_font_px() -> f64 {
+    18.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutHudSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub position: ShortcutHudPosition,
+    #[serde(default = "default_shortcut_font_px")]
+    pub font_size_px: f64,
+    #[serde(default = "default_shortcut_duration_ms")]
+    pub hold_ms: u32,
+    #[serde(default)]
+    pub events: Vec<ShortcutCapEvent>,
+}
+
+impl Default for ShortcutHudSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: ShortcutHudPosition::BottomCenter,
+            font_size_px: default_shortcut_font_px(),
+            hold_ms: default_shortcut_duration_ms(),
+            events: Vec::new(),
+        }
+    }
+}
+
+/// Formats only modifier-backed shortcuts or standalone Esc/F1-F12 keys.
+/// Returns `None` for plain text typing and bare Shift+character input.
+pub fn format_modifier_shortcut(
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+    key: &str,
+) -> Option<String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let is_modifier_only = matches!(
+        upper.as_str(),
+        "CONTROL" | "CTRL" | "SHIFT" | "ALT" | "OPTION" | "META" | "SUPER" | "COMMAND" | "CMD"
+    );
+    if is_modifier_only {
+        return None;
+    }
+
+    let is_escape = upper == "ESCAPE" || upper == "ESC";
+    let is_fn_key = upper.starts_with('F')
+        && upper.len() <= 3
+        && upper[1..]
+            .parse::<u8>()
+            .is_ok_and(|n| (1..=12).contains(&n));
+    let has_primary_mod = ctrl || alt || meta;
+
+    if !has_primary_mod && !is_escape && !is_fn_key {
+        return None;
+    }
+
+    let display_key = if is_escape {
+        "Esc".to_string()
+    } else if is_fn_key {
+        upper
+    } else {
+        match upper.as_str() {
+            " " | "SPACE" | "SPACEBAR" => "Space".to_string(),
+            "ENTER" | "RETURN" => "Enter".to_string(),
+            "TAB" => "Tab".to_string(),
+            "BACKSPACE" => "Backspace".to_string(),
+            "DELETE" => "Del".to_string(),
+            "ARROWUP" | "UP" => "Up".to_string(),
+            "ARROWDOWN" | "DOWN" => "Down".to_string(),
+            "ARROWLEFT" | "LEFT" => "Left".to_string(),
+            "ARROWRIGHT" | "RIGHT" => "Right".to_string(),
+            _ if trimmed.chars().count() == 1 => upper,
+            _ => {
+                let mut chars = trimmed.chars();
+                let first = chars.next()?;
+                let mut s = first.to_uppercase().to_string();
+                s.push_str(chars.as_str());
+                s
+            }
+        }
+    };
+
+    let mut parts = Vec::with_capacity(5);
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if meta {
+        parts.push("Meta");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    parts.push(&display_key);
+    Some(parts.join("+"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CursorRenderer {
     #[default]
@@ -578,6 +818,10 @@ pub struct ProjectFile {
     #[serde(default)]
     pub annotations: Vec<AnnotationItem>,
     #[serde(default)]
+    pub webcam: WebcamSettings,
+    #[serde(default)]
+    pub shortcut_hud: ShortcutHudSettings,
+    #[serde(default)]
     pub cursor: CursorSettings,
     #[serde(default)]
     pub zoom: ZoomSettings,
@@ -598,6 +842,8 @@ impl ProjectFile {
             speed_segments: Vec::new(),
             privacy_masks: Vec::new(),
             annotations: Vec::new(),
+            webcam: WebcamSettings::default(),
+            shortcut_hud: ShortcutHudSettings::default(),
             cursor: CursorSettings::default(),
             zoom: ZoomSettings::default(),
             frame: FrameSettings::default(),
@@ -907,5 +1153,80 @@ mod tests {
         let json = serde_json::to_string(&v2).expect("serialize overlays");
         let round: ProjectFile = serde_json::from_str(&json).expect("parse overlays");
         assert_eq!(round, v2);
+    }
+
+    #[test]
+    fn v1_1_project_loads_webcam_and_shortcut_hud_defaults_and_round_trips() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "recording_path": "rec_v1_webcam"
+        }"#;
+        let parsed: ProjectFile = serde_json::from_str(legacy_json).expect("parse legacy");
+        assert!(parsed.webcam.enabled);
+        assert_eq!(parsed.webcam.shape, WebcamShape::Circle);
+        assert_eq!(parsed.webcam.zoom_behavior, WebcamZoomBehavior::Shrink);
+        assert!(parsed.webcam.mirror_x);
+        assert!(parsed.shortcut_hud.enabled);
+        assert_eq!(
+            parsed.shortcut_hud.position,
+            ShortcutHudPosition::BottomCenter
+        );
+        assert!(parsed.shortcut_hud.events.is_empty());
+
+        let mut v2 = parsed;
+        v2.webcam.video_path = Some("webcam.webm".to_string());
+        v2.webcam.shape = WebcamShape::RoundedRect;
+        v2.webcam.zoom_behavior = WebcamZoomBehavior::Dodge;
+        v2.webcam.start_offset_ms = 120;
+        v2.shortcut_hud.position = ShortcutHudPosition::BottomLeft;
+        v2.shortcut_hud.events.push(ShortcutCapEvent {
+            id: "sc-1".to_string(),
+            t_us: 2_000_000,
+            duration_ms: 1_500,
+            label: "Ctrl+Shift+P".to_string(),
+        });
+        let json = serde_json::to_string(&v2).expect("serialize v2 webcam");
+        let round: ProjectFile = serde_json::from_str(&json).expect("round-trip v2 webcam");
+        assert_eq!(round, v2);
+    }
+
+    #[test]
+    fn format_modifier_shortcut_blocks_plain_typing_and_formats_combos() {
+        assert_eq!(
+            format_modifier_shortcut(false, false, false, false, "a"),
+            None
+        );
+        assert_eq!(
+            format_modifier_shortcut(false, false, true, false, "A"),
+            None
+        );
+        assert_eq!(
+            format_modifier_shortcut(false, false, true, false, " "),
+            None
+        );
+        assert_eq!(
+            format_modifier_shortcut(true, false, false, false, "Control"),
+            None
+        );
+        assert_eq!(
+            format_modifier_shortcut(true, false, false, false, "k").as_deref(),
+            Some("Ctrl+K")
+        );
+        assert_eq!(
+            format_modifier_shortcut(true, false, true, false, "p").as_deref(),
+            Some("Ctrl+Shift+P")
+        );
+        assert_eq!(
+            format_modifier_shortcut(false, true, false, false, "ArrowLeft").as_deref(),
+            Some("Alt+Left")
+        );
+        assert_eq!(
+            format_modifier_shortcut(false, false, false, false, "Escape").as_deref(),
+            Some("Esc")
+        );
+        assert_eq!(
+            format_modifier_shortcut(false, false, false, false, "f5").as_deref(),
+            Some("F5")
+        );
     }
 }

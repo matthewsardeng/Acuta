@@ -48,6 +48,12 @@ struct CompositorUniforms {
     annot_style: array<vec4<f32>, 4>,
 
     annot_color: array<vec4<f32>, 4>,
+
+    webcam_rect: vec4<f32>,
+
+    webcam_style: vec4<f32>,
+
+    webcam_border: vec4<f32>,
 };
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -56,6 +62,7 @@ struct CompositorUniforms {
 @group(0) @binding(3) var bg_tex: texture_2d<f32>;
 @group(0) @binding(4) var cursor_tex: texture_2d<f32>;
 @group(0) @binding(5) var overlay_tex: texture_2d<f32>;
+@group(0) @binding(6) var webcam_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -808,6 +815,56 @@ fn eval_device_frame_layer(
     return vec4<f32>(col, cov);
 }
 
+fn eval_webcam_pip(p: vec2<f32>, color_in: vec3<f32>) -> vec3<f32> {
+    let shape = u.webcam_style.x;
+    let rect = u.webcam_rect;
+    if (shape < 0.5 || rect.z < 4.0 || rect.w < 4.0) {
+        return color_in;
+    }
+    let w_min = rect.xy;
+    let w_max = rect.xy + rect.zw;
+    let half_s = 0.5 * rect.zw;
+    let center = w_min + half_s;
+    let radius = u.webcam_style.y;
+    var col = color_in;
+
+    let sh_op = u.overlay_counts.w;
+    if (sh_op > 1e-4) {
+        let sh_cov = eval_rounded_box_shadow(p, w_min, w_max, radius, 26.0, 8.0);
+        col = col * (1.0 - clamp(sh_cov * sh_op, 0.0, 1.0));
+    }
+
+    let d = sd_rounded_box(p - center, half_s, radius);
+    let fill_cov = clamp(0.5 - d, 0.0, 1.0);
+    if (fill_cov > 0.0) {
+        let local = (p - w_min) / max(rect.zw, vec2<f32>(1.0));
+        let tex_dims = max(vec2<f32>(textureDimensions(webcam_tex, 0)), vec2<f32>(1.0));
+        let pip_aspect = rect.z / max(rect.w, 1.0);
+        let tex_aspect = tex_dims.x / tex_dims.y;
+        var uv_scale = vec2<f32>(1.0, 1.0);
+        if (tex_aspect > pip_aspect) {
+            uv_scale.x = pip_aspect / tex_aspect;
+        } else {
+            uv_scale.y = tex_aspect / pip_aspect;
+        }
+        let crop_z = max(u.webcam_style.w, 1.0);
+        uv_scale = uv_scale / crop_z;
+        let mirror_x = u.webcam_style.z > 0.5;
+        let u_coord = select(local.x, 1.0 - local.x, mirror_x);
+        let w_uv = clamp((vec2<f32>(u_coord, local.y) - vec2<f32>(0.5)) * uv_scale + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+        let wc_srgb = textureSampleLevel(webcam_tex, linear_sampler, w_uv, 0.0).rgb;
+        col = mix(col, comp_srgb_to_linear(wc_srgb), fill_cov);
+    }
+
+    let border_w = u.webcam_border.w;
+    if (border_w > 0.1) {
+        let ring_d = abs(d) - border_w * 0.5;
+        let ring_cov = clamp(0.5 - ring_d, 0.0, 1.0);
+        col = mix(col, u.webcam_border.rgb, ring_cov);
+    }
+    return col;
+}
+
 fn compose_framed_and_overlays(out_px: vec2<f32>, content_rgb: vec3<f32>, content_mask: f32) -> vec3<f32> {
     let p = out_px + 0.5;
     let c_min = u.content_rect.xy;
@@ -852,15 +909,6 @@ fn compose_framed_and_overlays(out_px: vec2<f32>, content_rgb: vec3<f32>, conten
 
     color = eval_annotations(p, color, content_mask);
 
-    if (u.overlay_counts.z > 0.5 && content_mask > 0.0) {
-        let o_uv = p / max(u.dims.zw, vec2<f32>(1.0));
-        let o_tex = textureSampleLevel(overlay_tex, linear_sampler, o_uv, 0.0);
-        if (o_tex.a > 1e-4) {
-            let o_srgb = clamp(o_tex.rgb / o_tex.a, vec3<f32>(0.0), vec3<f32>(1.0));
-            color = mix(color, comp_srgb_to_linear(o_srgb), clamp(o_tex.a * content_mask, 0.0, 1.0));
-        }
-    }
-
     let ripple_alpha = u.ripple_params.w;
     if (ripple_alpha > 1e-4 && u.ripple_params.z > 0.5 && content_mask > 0.0) {
         let cov = eval_click_effect(
@@ -898,6 +946,17 @@ fn compose_framed_and_overlays(out_px: vec2<f32>, content_rgb: vec3<f32>, conten
             let lin_rgb = comp_srgb_to_linear(srgb_rgb);
             let cov = clamp(texel.a * cursor_alpha, 0.0, 1.0);
             color = mix(color, lin_rgb, cov);
+        }
+    }
+
+    color = eval_webcam_pip(p, color);
+
+    if (u.overlay_counts.z > 0.5) {
+        let o_uv = p / max(u.dims.zw, vec2<f32>(1.0));
+        let o_tex = textureSampleLevel(overlay_tex, linear_sampler, o_uv, 0.0);
+        if (o_tex.a > 1e-4) {
+            let o_srgb = clamp(o_tex.rgb / o_tex.a, vec3<f32>(0.0), vec3<f32>(1.0));
+            color = mix(color, comp_srgb_to_linear(o_srgb), clamp(o_tex.a, 0.0, 1.0));
         }
     }
 

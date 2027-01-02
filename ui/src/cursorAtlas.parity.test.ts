@@ -187,7 +187,7 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     expect([...premul]).toEqual([128, 64, 0, 128, 0, 0, 0, 0]);
   });
 
-  it("packs 704-byte framing, crop, device-frame, gradient, shadow, ripple, cursor, mask, and annotation uniforms cleanly", () => {
+  it("packs 752-byte framing, crop, device-frame, gradient, shadow, ripple, cursor, mask, annotation, and webcam uniforms cleanly", () => {
     const linearWhite = parseHexColorLinear("#ffffff");
     expect(linearWhite[0]).toBeCloseTo(1.0, 6);
 
@@ -239,7 +239,7 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     );
 
     expect(u.byteLength).toBe(COMPOSITOR_UNIFORMS_BYTE_SIZE);
-    expect(u.byteLength).toBe(704);
+    expect(u.byteLength).toBe(752);
     expect(u[20]).toBe(16);
     expect(u[21]).toBe(32);
     expect(u[22]).toBeCloseTo(0.45, 5);
@@ -321,5 +321,71 @@ describe("M3.7 resvg vector cursor atlas native == WASM parity & framing uniform
     expect(Math.abs(uOverlays[129] - 540)).toBeLessThan(1.5);
     expect(Math.abs(uOverlays[130] - 1344)).toBeLessThan(2.0);
     expect(Math.abs(uOverlays[131] - 756)).toBeLessThan(2.0);
+
+    const wcBase = {
+      enabled: true,
+      video_path: null,
+      start_offset_ms: 0,
+      shape: "circle" as const,
+      pos_x: 0.88,
+      pos_y: 0.84,
+      size_ratio: 0.22,
+      corner_radius_px: 18,
+      mirror_x: true,
+      crop_zoom: 1.0,
+      border_width_px: 2,
+      border_color: "#FFFFFF",
+      shadow_opacity: 0.45,
+      zoom_behavior: "shrink" as const,
+      shrink_scale: 0.65,
+    };
+    const uWc1 = computeCompositorUniforms(
+      1920,
+      1080,
+      1920,
+      1080,
+      1.0,
+      0.5,
+      0.5,
+      true,
+      0,
+      0,
+      "catmull_rom",
+      0.35,
+      { webcam: wcBase },
+    );
+    const uWc2 = computeCompositorUniforms(
+      1920,
+      1080,
+      1920,
+      1080,
+      2.0,
+      0.5,
+      0.5,
+      true,
+      0,
+      0,
+      "catmull_rom",
+      0.35,
+      { webcam: wcBase },
+    );
+    expect(uWc2[178]).toBeLessThan(uWc1[178] * 0.7);
+    expect(uWc2[180]).toBe(1.0);
+    const uDodge = computeCompositorUniforms(
+      1920,
+      1080,
+      1920,
+      1080,
+      2.0,
+      0.86,
+      0.82,
+      true,
+      0,
+      0,
+      "catmull_rom",
+      0.35,
+      { webcam: { ...wcBase, zoom_behavior: "dodge" } },
+    );
+    expect(uDodge[176]).toBeLessThan(400);
   });
 });

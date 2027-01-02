@@ -1,4 +1,5 @@
-import type { AnnotationItem, PrivacyMask } from "./ipc";
+import type { AnnotationItem, PrivacyMask, WebcamSettings } from "./ipc";
+import { computeWebcamPipRect } from "./webcamShortcutModel";
 
 export interface CanvasFallbackFrameParams {
   canvas: HTMLCanvasElement;
@@ -45,6 +46,15 @@ export interface CanvasFallbackFrameParams {
   };
   privacyMasks?: ReadonlyArray<PrivacyMask>;
   annotations?: ReadonlyArray<AnnotationItem>;
+  webcamVideo?: HTMLVideoElement | null;
+  webcamSettings?: WebcamSettings;
+  shortcutBadges?: ReadonlyArray<{
+    label: string;
+    x: number;
+    y: number;
+    fontSizePx: number;
+    opacity: number;
+  }>;
 }
 
 function drawRoundedRectPath(
@@ -382,6 +392,168 @@ export function renderCanvasFallbackFrame(
   }
 
   ctx.restore();
+
+  if (
+    params.webcamVideo &&
+    params.webcamSettings?.enabled &&
+    params.webcamVideo.readyState >= 2 &&
+    params.webcamVideo.videoWidth > 0 &&
+    params.webcamVideo.videoHeight > 0
+  ) {
+    const wc = params.webcamSettings;
+    const pip = computeWebcamPipRect(
+      wc,
+      cw,
+      ch,
+      params.zoomScale,
+      params.centerNormX,
+      params.centerNormY,
+    );
+    if (pip) {
+      ctx.save();
+      ctx.shadowColor = `rgba(0, 0, 0, ${Math.min(1, Math.max(0, wc.shadow_opacity))})`;
+      ctx.shadowBlur = 24;
+      ctx.shadowOffsetY = 8;
+      drawRoundedRectPath(
+        ctx,
+        pip.x,
+        pip.y,
+        pip.width,
+        pip.height,
+        pip.radiusPx,
+      );
+      ctx.fillStyle = "#111214";
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      drawRoundedRectPath(
+        ctx,
+        pip.x,
+        pip.y,
+        pip.width,
+        pip.height,
+        pip.radiusPx,
+      );
+      ctx.clip();
+      const vAspect =
+        params.webcamVideo.videoWidth / params.webcamVideo.videoHeight;
+      const pAspect = pip.width / pip.height;
+      const cropZoom = Math.min(2.5, Math.max(1.0, wc.crop_zoom || 1.0));
+      let sW = params.webcamVideo.videoWidth;
+      let sH = params.webcamVideo.videoHeight;
+      if (vAspect > pAspect) {
+        sW = sH * pAspect;
+      } else {
+        sH = sW / pAspect;
+      }
+      sW /= cropZoom;
+      sH /= cropZoom;
+      const sX = (params.webcamVideo.videoWidth - sW) / 2;
+      const sY = (params.webcamVideo.videoHeight - sH) / 2;
+      if (wc.mirror_x) {
+        ctx.translate(pip.x + pip.width, pip.y);
+        ctx.scale(-1, 1);
+        ctx.drawImage(
+          params.webcamVideo,
+          sX,
+          sY,
+          sW,
+          sH,
+          0,
+          0,
+          pip.width,
+          pip.height,
+        );
+      } else {
+        ctx.drawImage(
+          params.webcamVideo,
+          sX,
+          sY,
+          sW,
+          sH,
+          pip.x,
+          pip.y,
+          pip.width,
+          pip.height,
+        );
+      }
+      ctx.restore();
+
+      if (wc.border_width_px > 0.1) {
+        ctx.save();
+        drawRoundedRectPath(
+          ctx,
+          pip.x,
+          pip.y,
+          pip.width,
+          pip.height,
+          pip.radiusPx,
+        );
+        ctx.strokeStyle = wc.border_color || "#FFFFFF";
+        ctx.lineWidth = wc.border_width_px;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  for (const b of params.shortcutBadges ?? []) {
+    if (!b.label.trim() || b.opacity <= 0.01) {
+      continue;
+    }
+    const fontPx = Math.min(36, Math.max(12, Math.round(b.fontSizePx)));
+    const tokens = b.label
+      .split("+")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) {
+      continue;
+    }
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, Math.max(0, b.opacity));
+    ctx.font = `600 ${fontPx}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const keyH = fontPx * 1.9;
+    const keyPadX = fontPx * 0.62;
+    const keyGap = fontPx * 0.45;
+    const kws = tokens.map((t) =>
+      Math.max(keyH, ctx.measureText(t).width + keyPadX * 2),
+    );
+    const totalW =
+      kws.reduce((s, kw) => s + kw, 0) + keyGap * (tokens.length - 1);
+    const capW = totalW + fontPx;
+    const capH = keyH + fontPx * 0.7;
+    const capX = b.x - capW / 2;
+    const capY = b.y - capH / 2;
+    drawRoundedRectPath(ctx, capX, capY, capW, capH, capH * 0.28);
+    ctx.fillStyle = "rgba(17, 18, 20, 0.9)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    let curX = capX + fontPx * 0.5;
+    for (let i = 0; i < tokens.length; i += 1) {
+      drawRoundedRectPath(
+        ctx,
+        curX,
+        capY + fontPx * 0.35,
+        kws[i],
+        keyH,
+        keyH * 0.22,
+      );
+      ctx.fillStyle = "#202126";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.68)";
+      ctx.stroke();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillText(tokens[i], curX + kws[i] / 2, capY + capH / 2);
+      curX += kws[i] + keyGap;
+    }
+    ctx.restore();
+  }
+
   ctx.restore();
   return true;
 }

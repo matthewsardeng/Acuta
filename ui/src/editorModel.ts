@@ -8,9 +8,16 @@ import type {
   FrameSettings,
   PrivacyMask,
   ProjectFile,
+  ShortcutCapEvent,
+  ShortcutHudSettings,
   SpeedSegment,
+  WebcamSettings,
   ZoomSegment,
 } from "./ipc";
+import {
+  DEFAULT_SHORTCUT_HUD_SETTINGS,
+  DEFAULT_WEBCAM_SETTINGS,
+} from "./webcamShortcutModel";
 
 export const DEFAULT_HISTORY_MAX_DEPTH = 100;
 export const DEFAULT_MERGE_WINDOW_MS = 400;
@@ -22,6 +29,8 @@ export type EditorSelection =
   | { kind: "speed_segment"; id: string }
   | { kind: "privacy_mask"; id: string }
   | { kind: "annotation"; id: string }
+  | { kind: "webcam" }
+  | { kind: "shortcuts" }
   | { kind: "cursor" }
   | { kind: "frame" }
   | { kind: "audio" };
@@ -287,6 +296,69 @@ export function updateAnnotationCommand(
 export function removeAnnotationCommand(id: string): EditorCommand {
   return createPatchProjectCommand("Delete annotation", (draft) => {
     draft.annotations = (draft.annotations ?? []).filter((a) => a.id !== id);
+  });
+}
+
+export function updateWebcamCommand(
+  patch: Partial<WebcamSettings>,
+  label = "Update webcam",
+  mergeKey?: string,
+): EditorCommand {
+  const copy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      draft.webcam = {
+        ...DEFAULT_WEBCAM_SETTINGS,
+        ...draft.webcam,
+        ...structuredClone(copy),
+      };
+    },
+    mergeKey,
+  );
+}
+
+export function updateShortcutHudCommand(
+  patch: Partial<ShortcutHudSettings>,
+  label = "Update shortcut HUD",
+  mergeKey?: string,
+): EditorCommand {
+  const copy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      draft.shortcut_hud = {
+        ...DEFAULT_SHORTCUT_HUD_SETTINGS,
+        ...draft.shortcut_hud,
+        ...structuredClone(copy),
+      };
+    },
+    mergeKey,
+  );
+}
+
+export function addShortcutCapCommand(event: ShortcutCapEvent): EditorCommand {
+  const copy = structuredClone(event);
+  return createPatchProjectCommand("Add shortcut cap", (draft) => {
+    const hud = {
+      ...DEFAULT_SHORTCUT_HUD_SETTINGS,
+      ...draft.shortcut_hud,
+    };
+    const next = [...hud.events, structuredClone(copy)];
+    next.sort((a, b) => a.t_us - b.t_us);
+    hud.events = next;
+    draft.shortcut_hud = hud;
+  });
+}
+
+export function removeShortcutCapCommand(id: string): EditorCommand {
+  return createPatchProjectCommand("Delete shortcut cap", (draft) => {
+    const hud = {
+      ...DEFAULT_SHORTCUT_HUD_SETTINGS,
+      ...draft.shortcut_hud,
+    };
+    hud.events = hud.events.filter((e) => e.id !== id);
+    draft.shortcut_hud = hud;
   });
 }
 
@@ -678,6 +750,18 @@ export function createSyntheticEditorWorkspace(): EditorProjectWorkspace {
       speed_segments: [],
       privacy_masks: [],
       annotations: [],
+      webcam: structuredClone(DEFAULT_WEBCAM_SETTINGS),
+      shortcut_hud: {
+        ...structuredClone(DEFAULT_SHORTCUT_HUD_SETTINGS),
+        events: [
+          {
+            id: "sc-demo-1",
+            t_us: 2_000_000,
+            duration_ms: 1400,
+            label: "Ctrl+K",
+          },
+        ],
+      },
       cursor: {
         renderer: "vector",
         size: 1.0,

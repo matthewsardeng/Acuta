@@ -463,6 +463,35 @@ impl RecordingManager {
         Ok(active_us)
     }
 
+    pub fn emit_shortcut_cap(&self, label: String) -> Result<u64, String> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return Err("shortcut label cannot be empty".to_string());
+        }
+        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let session = guard
+            .as_ref()
+            .ok_or_else(|| "no active recording for shortcut cap".to_string())?;
+        if session.paused_flag.load(Ordering::Acquire) {
+            return Err("cannot emit shortcut cap while recording is paused".to_string());
+        }
+        let active_us = session.timeline.active_duration_us(session.elapsed_us());
+        if let Some(ref telemetry) = session.telemetry {
+            let mut metadata = BTreeMap::new();
+            metadata.insert(
+                "label".to_string(),
+                telemetry_format::MarkerValue::Text(trimmed.to_string()),
+            );
+            telemetry
+                .emit_marker(Marker {
+                    kind: MarkerKind::ShortcutCap,
+                    metadata,
+                })
+                .map_err(|e| format!("failed to write shortcut cap marker: {e}"))?;
+        }
+        Ok(active_us)
+    }
+
     pub fn stop(&self) -> Result<CompletedRecording, String> {
         let mut session = {
             let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());

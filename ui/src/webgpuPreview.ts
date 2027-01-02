@@ -11,7 +11,9 @@ import type {
   PaddingSides,
   PrivacyMask,
   SourceCrop,
+  WebcamSettings,
 } from "./ipc";
+import { computeWebcamPipRect } from "./webcamShortcutModel";
 import type { BakedMotionTracks } from "./motionCoreWasm";
 import { computeCroppedSourceRect } from "./zoom";
 
@@ -100,7 +102,7 @@ const GPU_TEX_RENDER_ATTACHMENT = 0x10;
 const GPU_BUF_UNIFORM = 0x40;
 const GPU_BUF_COPY_DST = 0x08;
 
-export const COMPOSITOR_UNIFORMS_BYTE_SIZE = 704;
+export const COMPOSITOR_UNIFORMS_BYTE_SIZE = 752;
 export const DEFAULT_RCAS_SHARPNESS = 0.35;
 export const ONE_TO_ONE_EPSILON = 1e-4;
 export const MAX_COMPOSITOR_MASKS = 4;
@@ -114,6 +116,29 @@ export interface CalloutOverlayPlacement {
   fontSizePx: number;
   color: string;
   text: string;
+}
+
+export interface ShortcutHudBadgeInput {
+  label: string;
+  x: number;
+  y: number;
+  fontSizePx: number;
+  opacity: number;
+}
+
+export function webcamShapeToFloat(
+  shape: WebcamSettings["shape"] | undefined,
+): number {
+  switch (shape) {
+    case "circle":
+      return 1.0;
+    case "rounded_rect":
+      return 2.0;
+    case "square":
+      return 3.0;
+    default:
+      return 0.0;
+  }
 }
 
 export function privacyMaskKindToFloat(
@@ -151,13 +176,17 @@ export function rasterizeCalloutOverlayCanvas(
   outH: number,
   contentRect: readonly [number, number, number, number],
   placements: ReadonlyArray<CalloutOverlayPlacement>,
+  shortcutBadges: ReadonlyArray<ShortcutHudBadgeInput> = [],
 ): Uint8Array | null {
   const w = Math.max(1, Math.round(outW));
   const h = Math.max(1, Math.round(outH));
   const active = placements.filter(
     (p) => p.text.trim().length > 0 && p.width > 4 && p.height > 4,
   );
-  if (active.length === 0) {
+  const activeBadges = shortcutBadges.filter(
+    (b) => b.label.trim().length > 0 && b.opacity > 0.01,
+  );
+  if (active.length === 0 && activeBadges.length === 0) {
     return null;
   }
   const canvas =
@@ -220,6 +249,69 @@ export function rasterizeCalloutOverlayCanvas(
     }
   }
   ctx.restore();
+
+  for (const b of activeBadges) {
+    const tokens = b.label
+      .split("+")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) {
+      continue;
+    }
+    const fontPx = Math.min(36, Math.max(12, Math.round(b.fontSizePx)));
+    const keyH = fontPx * 1.9;
+    const keyPadX = fontPx * 0.62;
+    const keyGap = fontPx * 0.45;
+    const capPadX = fontPx * 0.5;
+    const capPadY = fontPx * 0.35;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, Math.max(0, b.opacity));
+    ctx.font = `600 ${fontPx}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const keyWidths = tokens.map((t) =>
+      Math.max(keyH, ctx.measureText(t).width + keyPadX * 2),
+    );
+    const totalW =
+      keyWidths.reduce((s, kw) => s + kw, 0) +
+      keyGap * Math.max(0, tokens.length - 1);
+    const capW = totalW + capPadX * 2;
+    const capH = keyH + capPadY * 2;
+    const cx = Math.min(
+      Math.max(capW / 2, w - capW / 2 - 8),
+      Math.max(capW / 2 + 8, b.x),
+    );
+    const cy = Math.min(
+      Math.max(capH / 2, h - capH / 2 - 8),
+      Math.max(capH / 2 + 8, b.y),
+    );
+    const capX = cx - capW / 2;
+    const capY = cy - capH / 2;
+    ctx.fillStyle = "rgba(17, 18, 20, 0.9)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(capX, capY, capW, capH, capH * 0.28);
+    ctx.fill();
+    ctx.stroke();
+
+    let curX = capX + capPadX;
+    const keyY = capY + capPadY;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const kw = keyWidths[i];
+      ctx.fillStyle = "#202126";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.68)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(curX, keyY, kw, keyH, keyH * 0.22);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillText(tokens[i], curX + kw / 2, keyY + keyH / 2);
+      curX += kw + keyGap;
+    }
+    ctx.restore();
+  }
 
   const img = ctx.getImageData(0, 0, w, h);
   const data = img.data;
@@ -345,6 +437,7 @@ export interface CompositorFrameParams {
   privacyMasks?: ReadonlyArray<PrivacyMask>;
   annotations?: ReadonlyArray<AnnotationItem>;
   hasCalloutOverlayTex?: boolean;
+  webcam?: WebcamSettings;
   isStatic?: boolean;
   upscaleMode?: UpscaleMode;
   rcasSharpness?: number;
@@ -526,6 +619,7 @@ export function computeCompositorUniforms(
     | "privacyMasks"
     | "annotations"
     | "hasCalloutOverlayTex"
+    | "webcam"
   >,
   outBuf?: Float32Array,
 ): Float32Array {
@@ -726,7 +820,7 @@ export function computeCompositorUniforms(
     rippleProgress = Math.max(0, Math.min(1, extras.ripple.progress ?? 0));
   }
 
-  const out = outBuf && outBuf.length >= 176 ? outBuf : new Float32Array(176);
+  const out = outBuf && outBuf.length >= 188 ? outBuf : new Float32Array(188);
   out.fill(0);
   out[0] = safeSrcW;
   out[1] = safeSrcH;
@@ -885,6 +979,34 @@ export function computeCompositorUniforms(
     out[cBase + 2] = ab;
     out[cBase + 3] = 1.0;
   }
+
+  const wc = extras?.webcam;
+  if (wc?.enabled) {
+    const pip = computeWebcamPipRect(
+      wc,
+      safeOutW,
+      safeOutH,
+      safeZoom,
+      centerNormX,
+      centerNormY,
+    );
+    if (pip) {
+      out[79] = Math.min(1, Math.max(0, wc.shadow_opacity ?? 0.45));
+      out[176] = pip.x;
+      out[177] = pip.y;
+      out[178] = pip.width;
+      out[179] = pip.height;
+      out[180] = webcamShapeToFloat(wc.shape);
+      out[181] = pip.radiusPx;
+      out[182] = wc.mirror_x ? 1.0 : 0.0;
+      out[183] = Math.min(2.5, Math.max(1.0, wc.crop_zoom || 1.0));
+      const [br, bg, bb] = parseHexColorLinear(wc.border_color || "#FFFFFF");
+      out[184] = br;
+      out[185] = bg;
+      out[186] = bb;
+      out[187] = Math.min(12, Math.max(0, wc.border_width_px ?? 2));
+    }
+  }
   return out;
 }
 
@@ -907,7 +1029,7 @@ export class WebGpuPreviewRenderer {
   private linearSampler: unknown;
   private uniformBuf: GpuBufferLike;
 
-  private uniformScratch = new Float32Array(176);
+  private uniformScratch = new Float32Array(188);
   private workingTex: GpuTextureLike | null = null;
   private workingFullView: GpuTextureViewLike | null = null;
   private workingMipViews: Array<GpuTextureViewLike> = [];
@@ -942,6 +1064,12 @@ export class WebGpuPreviewRenderer {
   private overlayW = 0;
   private overlayH = 0;
   private overlayKey: string | null = null;
+  private defaultWebcamTex: GpuTextureLike;
+  private defaultWebcamView: GpuTextureViewLike;
+  private webcamTex: GpuTextureLike | null = null;
+  private webcamView: GpuTextureViewLike | null = null;
+  private webcamW = 0;
+  private webcamH = 0;
   private cursorTexCache = new Map<
     string,
     { tex: GpuTextureLike; view: GpuTextureViewLike }
@@ -973,6 +1101,7 @@ export class WebGpuPreviewRenderer {
     defaultBgTex: GpuTextureLike,
     defaultCursorTex: GpuTextureLike,
     defaultOverlayTex: GpuTextureLike,
+    defaultWebcamTex: GpuTextureLike,
   ) {
     this.device = device;
     this.context = context;
@@ -990,6 +1119,8 @@ export class WebGpuPreviewRenderer {
     this.defaultCursorView = defaultCursorTex.createView();
     this.defaultOverlayTex = defaultOverlayTex;
     this.defaultOverlayView = defaultOverlayTex.createView();
+    this.defaultWebcamTex = defaultWebcamTex;
+    this.defaultWebcamView = defaultWebcamTex.createView();
   }
 
   static async create(
@@ -1151,6 +1282,19 @@ export class WebGpuPreviewRenderer {
       [1, 1],
     );
 
+    const defaultWebcamTex = device.createTexture({
+      size: [1, 1],
+      mipLevelCount: 1,
+      format: "rgba8unorm",
+      usage: GPU_TEX_TEXTURE_BINDING | GPU_TEX_COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: defaultWebcamTex },
+      new Uint8Array([0, 0, 0, 0]),
+      { bytesPerRow: 4, rowsPerImage: 1 },
+      [1, 1],
+    );
+
     return new WebGpuPreviewRenderer(
       device,
       context,
@@ -1165,6 +1309,7 @@ export class WebGpuPreviewRenderer {
       defaultBgTex,
       defaultCursorTex,
       defaultOverlayTex,
+      defaultWebcamTex,
     );
   }
 
@@ -1323,6 +1468,69 @@ export class WebGpuPreviewRenderer {
     this.overlayW = 0;
     this.overlayH = 0;
     this.overlayKey = null;
+    this.compBindGroup = null;
+    this.rcasBindGroup = null;
+  }
+
+  uploadWebcamSource(source: HTMLVideoElement): void {
+    if (
+      source.readyState < 2 ||
+      source.videoWidth === 0 ||
+      source.videoHeight === 0
+    ) {
+      return;
+    }
+    const maxEdge = 480;
+    const fit = Math.min(
+      1,
+      maxEdge / Math.max(source.videoWidth, source.videoHeight),
+    );
+    const w = Math.max(16, Math.round(source.videoWidth * fit));
+    const h = Math.max(16, Math.round(source.videoHeight * fit));
+    const scratch =
+      typeof OffscreenCanvas !== "undefined"
+        ? new OffscreenCanvas(w, h)
+        : Object.assign(document.createElement("canvas"), {
+            width: w,
+            height: h,
+          });
+    const ctx = scratch.getContext("2d");
+    if (!ctx) {
+      return;
+    }
+    ctx.drawImage(source, 0, 0, w, h);
+    const img = ctx.getImageData(0, 0, w, h);
+    if (!this.webcamTex || this.webcamW !== w || this.webcamH !== h) {
+      this.webcamTex?.destroy();
+      this.webcamTex = this.device.createTexture({
+        size: [w, h],
+        mipLevelCount: 1,
+        format: "rgba8unorm",
+        usage: GPU_TEX_TEXTURE_BINDING | GPU_TEX_COPY_DST,
+      });
+      this.webcamView = this.webcamTex.createView();
+      this.webcamW = w;
+      this.webcamH = h;
+      this.compBindGroup = null;
+      this.rcasBindGroup = null;
+    }
+    this.device.queue.writeTexture(
+      { texture: this.webcamTex },
+      img.data,
+      { bytesPerRow: w * 4, rowsPerImage: h },
+      [w, h],
+    );
+  }
+
+  clearWebcam(): void {
+    if (!this.webcamTex) {
+      return;
+    }
+    this.webcamTex.destroy();
+    this.webcamTex = null;
+    this.webcamView = null;
+    this.webcamW = 0;
+    this.webcamH = 0;
     this.compBindGroup = null;
     this.rcasBindGroup = null;
   }
@@ -1523,6 +1731,8 @@ export class WebGpuPreviewRenderer {
         hasCalloutOverlayTex: Boolean(
           params.hasCalloutOverlayTex && this.overlayView,
         ),
+        webcam:
+          params.webcam?.enabled && this.webcamView ? params.webcam : undefined,
       },
       this.uniformScratch,
     );
@@ -1615,6 +1825,10 @@ export class WebGpuPreviewRenderer {
     const activeOverlayKey = this.overlayView
       ? `${this.overlayW}x${this.overlayH}`
       : "__default_ovl__";
+    const activeWebcamView = this.webcamView ?? this.defaultWebcamView;
+    const activeWebcamKey = this.webcamView
+      ? `${this.webcamW}x${this.webcamH}`
+      : "__default_wc__";
 
     const regime = classifyResamplingRegime(
       sx,
@@ -1656,7 +1870,7 @@ export class WebGpuPreviewRenderer {
       pc.draw(3);
       pc.end();
 
-      const rcasKey = `${this.rcasW}x${this.rcasH}|${activeBgKey}|${activeCursorKey}|${activeOverlayKey}`;
+      const rcasKey = `${this.rcasW}x${this.rcasH}|${activeBgKey}|${activeCursorKey}|${activeOverlayKey}|${activeWebcamKey}`;
       if (!this.rcasBindGroup || this.rcasBindGroupKey !== rcasKey) {
         this.rcasBindGroup = this.device.createBindGroup({
           layout: this.rcasPipe.getBindGroupLayout(0),
@@ -1667,6 +1881,7 @@ export class WebGpuPreviewRenderer {
             { binding: 3, resource: activeBgView },
             { binding: 4, resource: activeCursorView },
             { binding: 5, resource: activeOverlayView },
+            { binding: 6, resource: activeWebcamView },
           ],
         });
         this.rcasBindGroupKey = rcasKey;
@@ -1685,7 +1900,7 @@ export class WebGpuPreviewRenderer {
       pr.draw(3);
       pr.end();
     } else {
-      const compKey = `${this.workingW}x${this.workingH}|${activeBgKey}|${activeCursorKey}|${activeOverlayKey}`;
+      const compKey = `${this.workingW}x${this.workingH}|${activeBgKey}|${activeCursorKey}|${activeOverlayKey}|${activeWebcamKey}`;
       if (!this.compBindGroup || this.compBindGroupKey !== compKey) {
         this.compBindGroup = this.device.createBindGroup({
           layout: this.compPipe.getBindGroupLayout(0),
@@ -1696,6 +1911,7 @@ export class WebGpuPreviewRenderer {
             { binding: 3, resource: activeBgView },
             { binding: 4, resource: activeCursorView },
             { binding: 5, resource: activeOverlayView },
+            { binding: 6, resource: activeWebcamView },
           ],
         });
         this.compBindGroupKey = compKey;
@@ -1745,6 +1961,10 @@ export class WebGpuPreviewRenderer {
     this.overlayView = null;
     this.overlayKey = null;
     this.defaultOverlayTex.destroy();
+    this.webcamTex?.destroy();
+    this.webcamTex = null;
+    this.webcamView = null;
+    this.defaultWebcamTex.destroy();
     this.compBindGroup = null;
     this.compLinearBindGroup = null;
     this.rcasBindGroup = null;

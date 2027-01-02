@@ -70,6 +70,7 @@ export interface TimelineProps {
   waveforms?: ReadonlyArray<AudioWaveformPeaks>;
   clickTimestampsUs: ReadonlyArray<number>;
   zoomMarkTimestampsUs?: ReadonlyArray<number>;
+  shortcutCapTimestampsUs?: ReadonlyArray<number>;
   losslessZoomLimit: number;
   selection: EditorSelection;
   onSelect: (sel: EditorSelection) => void;
@@ -762,6 +763,15 @@ export function Timeline(props: TimelineProps) {
       ctx.fillRect(x - 1, RULER_HEIGHT_PX - 5, 2, 4);
     }
 
+    const shortcutTicks = props.shortcutCapTimestampsUs ?? [];
+    if (shortcutTicks.length > 0) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+      for (const scUs of shortcutTicks) {
+        const x = Math.round(scUs * scale);
+        ctx.fillRect(x - 1, 2, 2, 5);
+      }
+    }
+
     ctx.fillStyle = "#141416";
     ctx.fillRect(0, RULER_HEIGHT_PX, width, TRACK_HEIGHT_PX);
 
@@ -1101,6 +1111,22 @@ export function Timeline(props: TimelineProps) {
                 active={props.selection.kind === "audio"}
               />
               <span>Audio</span>
+            </button>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              aria-pressed={props.selection.kind === "webcam"}
+              onClick={() => props.onSelect({ kind: "webcam" })}
+            >
+              Webcam
+            </button>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              aria-pressed={props.selection.kind === "shortcuts"}
+              onClick={() => props.onSelect({ kind: "shortcuts" })}
+            >
+              Keys
             </button>
           </fieldset>
           <button

@@ -447,6 +447,98 @@ pub(crate) fn register_background_image(
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct WebcamAssetInfo {
+    pub path: String,
+    pub media_url: String,
+}
+
+#[tauri::command]
+pub(crate) fn register_webcam_video(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<WebcamAssetInfo, String> {
+    let canonical = Path::new(&path)
+        .canonicalize()
+        .map_err(|e| format!("invalid webcam video path: {e}"))?;
+    if !canonical.is_file() {
+        return Err("webcam path is not a file".to_string());
+    }
+    let ext = canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "mp4" | "webm" | "mov") {
+        return Err(format!(
+            "unsupported webcam video format '.{ext}' (expected mp4, webm, or mov)"
+        ));
+    }
+    let tok = state.media_registry.register_video(canonical.clone());
+    Ok(WebcamAssetInfo {
+        path: canonical.to_string_lossy().into_owned(),
+        media_url: debug_viewer::media_url_for_token(&tok),
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn save_webcam_recording(
+    recording_folder: String,
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    start_us: u64,
+    state: tauri::State<'_, AppState>,
+) -> Result<WebcamAssetInfo, String> {
+    let recordings_dir = state.recordings_dir();
+    let registry = std::sync::Arc::clone(&state.media_registry);
+    run_blocking("save webcam recording", move || {
+        let valid = validate_reveal_folder_path(Path::new(&recording_folder), &recordings_dir)?;
+        let out_path = valid.join("webcam.webm");
+        std::fs::write(&out_path, &bytes)
+            .map_err(|e| format!("failed to write webcam.webm: {e}"))?;
+        let manifest_path = valid.join("recording.json");
+        let mut manifest = telemetry_format::RecordingManifest::read_from_file(&manifest_path)
+            .map_err(|e| format!("failed to read recording.json: {e}"))?;
+        manifest.webcam = Some(telemetry_format::WebcamTrackMetadata {
+            file: "webcam.webm".to_string(),
+            width: width.max(16),
+            height: height.max(16),
+            start_us,
+            device_name: None,
+        });
+        manifest
+            .write_to_file(&manifest_path)
+            .map_err(|e| format!("failed to update recording.json: {e}"))?;
+        let canon = out_path.canonicalize().unwrap_or(out_path);
+        let tok = registry.register_video(canon.clone());
+        Ok(WebcamAssetInfo {
+            path: canon.to_string_lossy().into_owned(),
+            media_url: debug_viewer::media_url_for_token(&tok),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn emit_shortcut_cap(
+    label: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<u64, String> {
+    let trimmed = label.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    let is_special = upper == "ESC"
+        || (upper.starts_with('F')
+            && upper.len() <= 3
+            && upper[1..]
+                .parse::<u8>()
+                .is_ok_and(|n| (1..=12).contains(&n)));
+    if trimmed.is_empty() || (!trimmed.contains('+') && !is_special) {
+        return Err("only modifier shortcuts or Esc/F1-F12 keys are allowed".to_string());
+    }
+    state.recorder.emit_shortcut_cap(trimmed.to_string())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct DesktopWallpaperInfo {
     pub path: String,
     pub media_url: String,

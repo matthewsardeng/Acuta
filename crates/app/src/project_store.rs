@@ -25,6 +25,8 @@ pub struct EditorProjectWorkspace {
     pub project_path: String,
     pub recording_folder: String,
     pub media_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webcam_url: Option<String>,
     pub frame_rate_hint: f64,
     pub duration_us: u64,
     #[serde(default)]
@@ -200,10 +202,32 @@ pub fn open_or_create_project(
         (fresh, true)
     };
 
+    let webcam_url = project
+        .webcam
+        .video_path
+        .as_deref()
+        .map(Path::new)
+        .filter(|p| p.is_file())
+        .and_then(|p| p.canonicalize().ok())
+        .or_else(|| {
+            manifest.webcam.as_ref().and_then(|wc| {
+                let candidate = valid_dir.join(&wc.file);
+                candidate
+                    .canonicalize()
+                    .ok()
+                    .filter(|c| c.starts_with(&valid_dir) && c.is_file())
+            })
+        })
+        .map(|canon| {
+            let tok = registry.register_video(canon);
+            crate::debug_viewer::media_url_for_token(&tok)
+        });
+
     Ok(EditorProjectWorkspace {
         project_path: project_path.to_string_lossy().into_owned(),
         recording_folder: display_dir,
         media_url,
+        webcam_url,
         frame_rate_hint,
         duration_us,
         click_timestamps_us,

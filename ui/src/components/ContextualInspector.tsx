@@ -1,7 +1,9 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import {
+  addShortcutCapCommand,
   removeAnnotationCommand,
   removePrivacyMaskCommand,
+  removeShortcutCapCommand,
   removeSpeedSegmentCommand,
   removeZoomSegmentCommand,
   resolveInspectorPanel,
@@ -11,7 +13,9 @@ import {
   updateEditsCommand,
   updateFrameCommand,
   updatePrivacyMaskCommand,
+  updateShortcutHudCommand,
   updateSpeedSegmentCommand,
+  updateWebcamCommand,
   updateZoomSegmentCommand,
 } from "../editorModel";
 import type {
@@ -58,11 +62,18 @@ import {
   exceedsLosslessZoom,
   formatLosslessZoom,
 } from "../zoom";
+import {
+  DEFAULT_SHORTCUT_HUD_SETTINGS,
+  DEFAULT_WEBCAM_SETTINGS,
+  createDefaultShortcutCap,
+} from "../webcamShortcutModel";
 import { MicIcon, SpeakerIcon, TrimIcon, ZoomInIcon } from "./icons/Icons";
 import { AnnotationInspectorSection } from "./inspector/AnnotationInspectorSection";
 import { PrivacyMaskInspectorSection } from "./inspector/PrivacyMaskInspectorSection";
+import { ShortcutHudInspectorSection } from "./inspector/ShortcutHudInspectorSection";
 import { SilenceTrimSection } from "./inspector/SilenceTrimSection";
 import { SpeedInspectorSection } from "./inspector/SpeedInspectorSection";
+import { WebcamInspectorSection } from "./inspector/WebcamInspectorSection";
 
 const CLICK_EFFECT_SWATCHES = [
   "#FFFFFF",
@@ -119,6 +130,11 @@ export interface ContextualInspectorProps {
     paddingMs: number;
   }) => Promise<Array<SilenceRange>>;
   onCutSilences?: (ranges: ReadonlyArray<SilenceRange>) => void;
+  hasWebcamVideo?: boolean;
+  onAttachWebcamFile?: (file: File) => void;
+  onClearWebcamVideo?: () => void;
+  onSeek?: (timeUs: number) => void;
+  currentTimeUs?: number;
 }
 
 export function ContextualInspector(props: ContextualInspectorProps) {
@@ -2277,6 +2293,51 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                   />
                 )}
               </Show>
+            </Match>
+
+            <Match when={activePanel() === "webcam"}>
+              <WebcamInspectorSection
+                webcam={{
+                  ...DEFAULT_WEBCAM_SETTINGS,
+                  ...p().webcam,
+                }}
+                hasVideo={Boolean(props.hasWebcamVideo)}
+                onUpdate={(patch, label, mergeKey) =>
+                  props.onDispatch(updateWebcamCommand(patch, label, mergeKey))
+                }
+                onAttachFile={(file) => props.onAttachWebcamFile?.(file)}
+                onClearVideo={() => props.onClearWebcamVideo?.()}
+              />
+            </Match>
+
+            <Match when={activePanel() === "shortcuts"}>
+              <ShortcutHudInspectorSection
+                hud={{
+                  ...DEFAULT_SHORTCUT_HUD_SETTINGS,
+                  ...p().shortcut_hud,
+                }}
+                onUpdate={(patch, label, mergeKey) =>
+                  props.onDispatch(
+                    updateShortcutHudCommand(patch, label, mergeKey),
+                  )
+                }
+                onAddCap={(label) =>
+                  props.onDispatch(
+                    addShortcutCapCommand(
+                      createDefaultShortcutCap(
+                        `sc-${Date.now()}`,
+                        props.currentTimeUs ?? 0,
+                        label,
+                        p().shortcut_hud?.hold_ms ?? 1400,
+                      ),
+                    ),
+                  )
+                }
+                onDeleteCap={(id) =>
+                  props.onDispatch(removeShortcutCapCommand(id))
+                }
+                onSeek={(timeUs) => props.onSeek?.(timeUs)}
+              />
             </Match>
 
             <Match when={activePanel() === "audio"}>

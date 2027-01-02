@@ -247,12 +247,69 @@ export interface CaptureTargetManifest {
   output_size_px: { width: number; height: number };
 }
 
+export interface WebcamTrackMetadata {
+  file: string;
+  width: number;
+  height: number;
+  start_us: number;
+  device_name?: string;
+}
+
+export interface WebcamAssetInfo {
+  path: string;
+  media_url: string;
+}
+
+export type WebcamShape = "circle" | "rounded_rect" | "square" | "unknown";
+export type WebcamZoomBehavior = "keep" | "shrink" | "dodge" | "unknown";
+
+export interface WebcamSettings {
+  enabled: boolean;
+  video_path?: string | null;
+  start_offset_ms: number;
+  shape: WebcamShape;
+  pos_x: number;
+  pos_y: number;
+  size_ratio: number;
+  corner_radius_px: number;
+  mirror_x: boolean;
+  crop_zoom: number;
+  border_width_px: number;
+  border_color: string;
+  shadow_opacity: number;
+  zoom_behavior: WebcamZoomBehavior;
+  shrink_scale: number;
+}
+
+export type ShortcutHudPosition =
+  | "bottom_center"
+  | "bottom_left"
+  | "bottom_right"
+  | "top_center"
+  | "unknown";
+
+export interface ShortcutCapEvent {
+  id: string;
+  t_us: number;
+  duration_ms: number;
+  label: string;
+}
+
+export interface ShortcutHudSettings {
+  enabled: boolean;
+  position: ShortcutHudPosition;
+  font_size_px: number;
+  hold_ms: number;
+  events: Array<ShortcutCapEvent>;
+}
+
 export interface RecordingManifestData {
   schema_version: number;
   qpc_freq: number;
   t0_qpc: number;
   segments: Array<RecordingSegment>;
   target?: CaptureTargetManifest;
+  webcam?: WebcamTrackMetadata;
   video?: {
     file: string;
     codec: string;
@@ -618,6 +675,8 @@ export interface ProjectFile {
   speed_segments?: Array<SpeedSegment>;
   privacy_masks?: Array<PrivacyMask>;
   annotations?: Array<AnnotationItem>;
+  webcam?: WebcamSettings;
+  shortcut_hud?: ShortcutHudSettings;
   cursor: CursorSettings;
   zoom: ZoomSettings;
   frame: FrameSettings;
@@ -637,6 +696,7 @@ export interface EditorProjectWorkspace {
   project_path: string;
   recording_folder: string;
   media_url: string | null;
+  webcam_url?: string | null;
   frame_rate_hint: number;
   duration_us: number;
   click_timestamps_us?: Array<number>;

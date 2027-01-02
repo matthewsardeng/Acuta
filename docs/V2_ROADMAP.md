@@ -40,9 +40,9 @@ Acuta 2.0 closes every feature gap with Recordly 2.0 while amplifying what makes
 
 ### Wave 2: Webcam PiP and Shortcut Caps
 
-#### M5: Synchronized Webcam PiP and Modifier-Only Shortcut Cap HUD
-- **Hardware webcam overlay:** Synchronized PiP track supporting circle and rounded-rect masks, horizontal mirror, crop, draggable position, and auto-shrink or auto-dodge during zoom segments composited in `compositor.wgsl`.
-- **Privacy-safe shortcut cap HUD:** Displays modifier key combinations (such as `Ctrl+K` or `Cmd+Shift+P`) only, never plain typed text.
+#### [x] M5: Synchronized Webcam PiP and Modifier-Only Shortcut Cap HUD
+- [x] **Hardware webcam overlay:** Synchronized PiP track supporting circle, rounded-rect, and square masks, horizontal mirror, crop zoom, draggable position, and auto-shrink or auto-dodge during zoom segments composited in `compositor.wgsl`.
+- [x] **Privacy-safe shortcut cap HUD:** Displays modifier key combinations (such as `Ctrl+K` or `Ctrl+Shift+P`) and `Esc`/`F1`-`F12` only, structurally rejecting plain typed text.
 
 ### Wave 3: Offline Captions and Project Library Hub
 

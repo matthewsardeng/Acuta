@@ -148,6 +148,17 @@ pub struct EnvironmentMetadata {
     pub os_build: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebcamTrackMetadata {
+    pub file: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub start_us: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordingManifest {
     pub schema_version: u16,
@@ -159,6 +170,8 @@ pub struct RecordingManifest {
     pub target: Option<CaptureTargetManifest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<VideoTrackMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webcam: Option<WebcamTrackMetadata>,
     #[serde(default)]
     pub audio_tracks: Vec<AudioTrackMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,6 +187,7 @@ impl RecordingManifest {
             segments: Vec::new(),
             target: None,
             video: None,
+            webcam: None,
             audio_tracks: Vec::new(),
             environment: None,
         }
