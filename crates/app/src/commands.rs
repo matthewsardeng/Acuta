@@ -841,6 +841,123 @@ pub(crate) async fn detect_audio_silences(
 }
 
 #[tauri::command]
+pub(crate) fn list_caption_models() -> export::CaptionModelsResponse {
+    export::list_caption_models(&export::default_models_dir())
+}
+
+#[tauri::command]
+pub(crate) async fn download_caption_model(
+    model_id: String,
+) -> Result<export::CaptionModelsResponse, String> {
+    run_blocking("download caption model", move || {
+        let spec = export::find_caption_model_spec(&model_id)
+            .ok_or_else(|| format!("unknown caption model '{model_id}'"))?;
+        let models_dir = export::default_models_dir();
+        std::fs::create_dir_all(&models_dir)
+            .map_err(|e| format!("failed to create models directory: {e}"))?;
+        let target = models_dir.join(spec.filename);
+        if target.is_file() {
+            return Ok(export::list_caption_models(&models_dir));
+        }
+        let part = models_dir.join(format!("{}.part", spec.filename));
+        let status = std::process::Command::new("curl")
+            .args(["-fSL", "--retry", "2", "-o"])
+            .arg(&part)
+            .arg(spec.url)
+            .status()
+            .map_err(|e| format!("failed to launch curl for model download: {e}"))?;
+        if !status.success() {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!(
+                "model download failed with exit status {status} (check network access)"
+            ));
+        }
+        if let Err(err) = std::fs::rename(&part, &target) {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("failed to finalize downloaded model: {err}"));
+        }
+        Ok(export::list_caption_models(&models_dir))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn transcribe_recording_captions(
+    recording_folder: String,
+    model_id: Option<String>,
+    track_kind: Option<telemetry_format::AudioTrackKind>,
+    state: tauri::State<'_, AppState>,
+) -> Result<export::OfflineTranscriptionResult, String> {
+    let recordings_dir = state.recordings_dir();
+    run_blocking("transcribe recording captions", move || {
+        let valid = validate_reveal_folder_path(Path::new(&recording_folder), &recordings_dir)?;
+        let manifest_path = valid.join("recording.json");
+        let manifest = telemetry_format::RecordingManifest::read_from_file(&manifest_path)
+            .map_err(|e| format!("failed to read recording.json: {e}"))?;
+        let preferred = track_kind.unwrap_or(telemetry_format::AudioTrackKind::Mic);
+        let selected = manifest
+            .audio_tracks
+            .iter()
+            .find(|t| t.kind == preferred)
+            .or_else(|| {
+                manifest
+                    .audio_tracks
+                    .iter()
+                    .find(|t| t.kind == telemetry_format::AudioTrackKind::Mic)
+            })
+            .or_else(|| {
+                manifest
+                    .audio_tracks
+                    .iter()
+                    .find(|t| t.kind == telemetry_format::AudioTrackKind::System)
+            });
+        let Some(meta) = selected else {
+            return Ok(export::OfflineTranscriptionResult {
+                engine: "none".to_string(),
+                segments: Vec::new(),
+                note: Some("Recording has no audio tracks to transcribe.".to_string()),
+            });
+        };
+        let track_path = valid.join(&meta.file);
+        if !track_path.is_file() {
+            return Ok(export::OfflineTranscriptionResult {
+                engine: "none".to_string(),
+                segments: Vec::new(),
+                note: Some("Audio track file is missing.".to_string()),
+            });
+        }
+        let decoded = export::decode_audio_file_48k(&track_path)
+            .map_err(|e| format!("failed to decode audio track: {e}"))?;
+        let chosen_model = model_id.unwrap_or_else(|| "tiny.en".to_string());
+        export::transcribe_audio_offline(
+            &decoded.samples,
+            decoded.channels,
+            meta.start_us,
+            &export::default_models_dir(),
+            &chosen_model,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn export_captions_file(
+    recording_folder: String,
+    format: String,
+    segments: Vec<telemetry_format::CaptionSegment>,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let valid = validate_reveal_folder_path(Path::new(&recording_folder), &state.recordings_dir())?;
+    let (filename, contents) = match format.trim().to_ascii_lowercase().as_str() {
+        "vtt" | "webvtt" => ("captions.vtt", export::format_captions_vtt(&segments)),
+        _ => ("captions.srt", export::format_captions_srt(&segments)),
+    };
+    let out_path = valid.join(filename);
+    std::fs::write(&out_path, contents).map_err(|e| format!("failed to write {filename}: {e}"))?;
+    Ok(out_path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 pub(crate) fn get_first_run_guidance(app: AppHandle) -> FirstRunGuidance {
     build_first_run_guidance(updater_pubkey_configured(app.config()))
 }

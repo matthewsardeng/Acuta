@@ -108,6 +108,10 @@ export const ONE_TO_ONE_EPSILON = 1e-4;
 export const MAX_COMPOSITOR_MASKS = 4;
 export const MAX_COMPOSITOR_ANNOTATIONS = 4;
 
+import type { CaptionBurnInInput } from "./captionModel";
+
+export type { CaptionBurnInInput };
+
 export interface CalloutOverlayPlacement {
   x: number;
   y: number;
@@ -177,6 +181,7 @@ export function rasterizeCalloutOverlayCanvas(
   contentRect: readonly [number, number, number, number],
   placements: ReadonlyArray<CalloutOverlayPlacement>,
   shortcutBadges: ReadonlyArray<ShortcutHudBadgeInput> = [],
+  caption: CaptionBurnInInput | null = null,
 ): Uint8Array | null {
   const w = Math.max(1, Math.round(outW));
   const h = Math.max(1, Math.round(outH));
@@ -186,7 +191,9 @@ export function rasterizeCalloutOverlayCanvas(
   const activeBadges = shortcutBadges.filter(
     (b) => b.label.trim().length > 0 && b.opacity > 0.01,
   );
-  if (active.length === 0 && activeBadges.length === 0) {
+  const hasCaption =
+    caption !== null && caption.words.some((word) => word.trim().length > 0);
+  if (active.length === 0 && activeBadges.length === 0 && !hasCaption) {
     return null;
   }
   const canvas =
@@ -313,6 +320,10 @@ export function rasterizeCalloutOverlayCanvas(
     ctx.restore();
   }
 
+  if (caption && hasCaption) {
+    drawCaptionBurnIn(ctx, caption, w, h);
+  }
+
   const img = ctx.getImageData(0, 0, w, h);
   const data = img.data;
   const premul = new Uint8Array(data.length);
@@ -332,6 +343,134 @@ export function rasterizeCalloutOverlayCanvas(
     }
   }
   return premul;
+}
+
+function drawCaptionBurnIn(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  cap: CaptionBurnInInput,
+  w: number,
+  h: number,
+): void {
+  const fontPx = Math.min(54, Math.max(12, Math.round(cap.fontSizePx)));
+  const wordGap = Math.max(fontPx * 0.34, 8);
+  const pillPadX = fontPx * 0.28;
+  const pillPadY = fontPx * 0.16;
+  const padX = fontPx * 0.82;
+  const padY = fontPx * 0.48;
+  const lineH = fontPx * 1.48;
+  const maxInnerW = Math.max(80, Math.min(cap.maxWidth - padX * 2, w - 32));
+
+  ctx.save();
+  ctx.font = `600 ${fontPx}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+
+  const lines: Array<Array<{ idx: number; text: string; width: number }>> = [];
+  let cur: Array<{ idx: number; text: string; width: number }> = [];
+  let curW = 0;
+  for (let i = 0; i < cap.words.length; i += 1) {
+    const text = cap.words[i].trim();
+    if (!text) {
+      continue;
+    }
+    const width = ctx.measureText(text).width;
+    const extra = cur.length === 0 ? width : wordGap + width;
+    if (cur.length > 0 && curW + extra > maxInnerW) {
+      lines.push(cur);
+      cur = [{ idx: i, text, width }];
+      curW = width;
+    } else {
+      cur.push({ idx: i, text, width });
+      curW += extra;
+    }
+  }
+  if (cur.length > 0) {
+    lines.push(cur);
+  }
+  if (lines.length === 0) {
+    ctx.restore();
+    return;
+  }
+
+  const lineWidths = lines.map(
+    (line) =>
+      line.reduce((s, item) => s + item.width, 0) +
+      wordGap * Math.max(0, line.length - 1),
+  );
+  const boxW = Math.max(...lineWidths) + padX * 2;
+  const boxH = lines.length * lineH - (lineH - fontPx) + padY * 2;
+  const cx = Math.min(
+    Math.max(boxW / 2, w - boxW / 2 - 12),
+    Math.max(boxW / 2 + 12, cap.x),
+  );
+  const cy = Math.min(
+    Math.max(boxH / 2, h - boxH / 2 - 12),
+    Math.max(boxH / 2 + 12, cap.y),
+  );
+  const boxX = cx - boxW / 2;
+  const boxY = cy - boxH / 2;
+
+  ctx.beginPath();
+  ctx.roundRect(
+    boxX,
+    boxY,
+    boxW,
+    boxH,
+    cap.style === "boxed" ? fontPx * 0.24 : fontPx * 0.42,
+  );
+  if (cap.style === "minimal") {
+    ctx.fillStyle = "rgba(17, 18, 20, 0.78)";
+    ctx.fill();
+  } else if (cap.style === "boxed") {
+    ctx.fillStyle = "rgba(17, 18, 20, 0.94)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = "rgba(17, 18, 20, 0.86)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+
+  for (let li = 0; li < lines.length; li += 1) {
+    const line = lines[li];
+    let wx = cx - lineWidths[li] / 2;
+    const wy = boxY + padY + li * lineH + fontPx / 2;
+    for (const word of line) {
+      const isActive = cap.activeWordIndex === word.idx;
+      if (cap.style === "highlight_word" && isActive) {
+        ctx.fillStyle = "#FFFFFF";
+        ctx.beginPath();
+        ctx.roundRect(
+          wx - pillPadX,
+          wy - fontPx / 2 - pillPadY,
+          word.width + pillPadX * 2,
+          fontPx + pillPadY * 2,
+          fontPx * 0.22,
+        );
+        ctx.fill();
+        ctx.fillStyle = "#111214";
+      } else if (cap.style === "highlight_word") {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.82)";
+      } else {
+        ctx.fillStyle = "#FFFFFF";
+      }
+      ctx.fillText(word.text, wx, wy);
+      if (cap.style === "boxed" && isActive) {
+        ctx.strokeStyle = "#FFFFFF";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(wx, wy + fontPx / 2 + 2);
+        ctx.lineTo(wx + word.width, wy + fontPx / 2 + 2);
+        ctx.stroke();
+      }
+      wx += word.width + wordGap;
+    }
+  }
+  ctx.restore();
 }
 
 export function deviceFrameKindToFloat(

@@ -989,6 +989,7 @@ dependencies = [
  "render",
  "rgb",
  "serde",
+ "serde_json",
  "telemetry-format",
  "telemetry-win",
  "wgpu",

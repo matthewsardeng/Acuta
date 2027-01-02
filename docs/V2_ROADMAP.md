@@ -46,9 +46,9 @@ Acuta 2.0 closes every feature gap with Recordly 2.0 while amplifying what makes
 
 ### Wave 3: Offline Captions and Project Library Hub
 
-#### M6: On-Device Offline Captions
-- **Local speech-to-text:** Download-on-demand local transcription model running offline.
-- **Editable captions:** Word-level timing editing, animated burn-in styles, `.srt`/`.vtt` export, and transcript-assisted cut ranges.
+#### [x] M6: On-Device Offline Captions
+- [x] **Local speech-to-text:** Download-on-demand local transcription model running offline (`whisper-cli` integration with RMS energy VAD draft fallback and 16 kHz PCM16 WAV exporter).
+- [x] **Editable captions:** Word-level timing editing, animated burn-in styles (`minimal`, `highlight_word`, `boxed`) rendered in WebGPU preview and native `wgpu` export, `.srt`/`.vtt` import & export, and non-destructive transcript-assisted cut ranges (`Cut Phrase`).
 
 #### M7: Native Project Library Hub
 - **Project browser:** Thumbnail grid, search, sort, duplicate, rename, and relink missing recordings.

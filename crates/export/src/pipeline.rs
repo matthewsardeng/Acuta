@@ -28,7 +28,8 @@ use motion_core::{
     ZoomEaseSpec,
 };
 use render::callout_text::{
-    overlay_hud_hash, rasterize_overlay_with_hud, CalloutTextPlacement, ShortcutCapBadge,
+    full_overlay_hash, rasterize_full_overlay, CalloutTextPlacement, CaptionBurnInFrame,
+    CaptionBurnInStyle, ShortcutCapBadge,
 };
 use render::cursor_atlas::{select_cursor_bucket_px, VectorCursorKind};
 use render::{
@@ -50,11 +51,11 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Instant;
 use telemetry_format::{
-    read_recovering, AnnotationKind, AspectRatioPreset, ButtonAction, ClickEffectStyle,
-    CursorRenderer, CursorShapeDef, DeviceFrameKind, EasingCurve, FrameBackground, MarkerKind,
-    MarkerValue, PrivacyMaskKind, ProjectFile, RecordingManifest, ShortcutHudPosition,
-    SystemCursorKind, TelemetryTimeline, WebcamShape, WebcamZoomBehavior, ZoomSegment,
-    ZoomSegmentOrigin, ZoomTarget,
+    read_recovering, AnnotationKind, AspectRatioPreset, ButtonAction, CaptionPosition,
+    CaptionStyle, ClickEffectStyle, CursorRenderer, CursorShapeDef, DeviceFrameKind, EasingCurve,
+    FrameBackground, MarkerKind, MarkerValue, PrivacyMaskKind, ProjectFile, RecordingManifest,
+    ShortcutHudPosition, SystemCursorKind, TelemetryTimeline, WebcamShape, WebcamZoomBehavior,
+    ZoomSegment, ZoomSegmentOrigin, ZoomTarget,
 };
 
 #[derive(Debug, Clone)]
@@ -329,7 +330,14 @@ where
         .annotations
         .iter()
         .any(|a| a.kind == AnnotationKind::Callout && !a.text.trim().is_empty());
-    let has_overlay_tex = has_text_callouts || req.project.shortcut_hud.enabled;
+    let has_captions = req.project.captions.enabled
+        && req
+            .project
+            .captions
+            .segments
+            .iter()
+            .any(|s| !s.text.trim().is_empty());
+    let has_overlay_tex = has_text_callouts || req.project.shortcut_hud.enabled || has_captions;
 
     let webcam_path = if req.project.webcam.enabled {
         req.project
@@ -1060,7 +1068,60 @@ where
             }
         }
 
-        let overlay_active = !active_callouts.is_empty() || !active_badges.is_empty();
+        let active_caption: Option<CaptionBurnInFrame> = if req.project.captions.enabled {
+            req.project
+                .captions
+                .segments
+                .iter()
+                .find(|s| {
+                    s.start_us <= src_t_us && src_t_us <= s.end_us && !s.text.trim().is_empty()
+                })
+                .map(|seg| {
+                    let (words, active_word_index) = if !seg.words.is_empty() {
+                        let words: Vec<String> = seg.words.iter().map(|w| w.text.clone()).collect();
+                        let active_idx = seg
+                            .words
+                            .iter()
+                            .position(|w| w.start_us <= src_t_us && src_t_us <= w.end_us);
+                        (words, active_idx)
+                    } else {
+                        let words: Vec<String> = seg
+                            .text
+                            .split_whitespace()
+                            .map(ToString::to_string)
+                            .collect();
+                        (words, None)
+                    };
+                    let y = match req.project.captions.position {
+                        CaptionPosition::Top => out_h as f32 * 0.12,
+                        CaptionPosition::Center => out_h as f32 * 0.50,
+                        CaptionPosition::Bottom | CaptionPosition::Unknown => out_h as f32 * 0.84,
+                    };
+                    let style = match req.project.captions.style {
+                        CaptionStyle::Minimal => CaptionBurnInStyle::Minimal,
+                        CaptionStyle::HighlightWord | CaptionStyle::Unknown => {
+                            CaptionBurnInStyle::HighlightWord
+                        }
+                        CaptionStyle::Boxed => CaptionBurnInStyle::Boxed,
+                    };
+                    CaptionBurnInFrame {
+                        words,
+                        active_word_index,
+                        x: out_w as f32 * 0.50,
+                        y,
+                        max_width: out_w as f32 * 0.80,
+                        font_size_px: (req.project.captions.font_size_px as f32
+                            * (out_h as f32 / 720.0))
+                            .clamp(14.0, 54.0),
+                        style,
+                    }
+                })
+        } else {
+            None
+        };
+
+        let overlay_active =
+            !active_callouts.is_empty() || !active_badges.is_empty() || active_caption.is_some();
         let uniforms = compute_compositor_uniforms(CompositorParams {
             src_width: src_w,
             src_height: src_h,
@@ -1117,20 +1178,22 @@ where
                     }
                 })
                 .collect();
-            let overlay_hash = overlay_hud_hash(
+            let overlay_hash = full_overlay_hash(
                 out_w,
                 out_h,
                 uniforms.content_rect,
                 &placements,
                 &active_badges,
+                active_caption.as_ref(),
             );
             if overlay_hash != renderer.last_overlay_hash() {
-                let rgba = rasterize_overlay_with_hud(
+                let rgba = rasterize_full_overlay(
                     out_w,
                     out_h,
                     uniforms.content_rect,
                     &placements,
                     &active_badges,
+                    active_caption.as_ref(),
                 )
                 .map_err(ExportError::Render)?;
                 renderer

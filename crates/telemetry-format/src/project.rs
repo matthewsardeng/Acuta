@@ -805,6 +805,87 @@ impl Default for ExportSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionStyle {
+    Minimal,
+    #[default]
+    HighlightWord,
+    Boxed,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionPosition {
+    #[default]
+    Bottom,
+    Top,
+    Center,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptionWord {
+    pub start_us: u64,
+    pub end_us: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptionSegment {
+    pub id: String,
+    pub start_us: u64,
+    pub end_us: u64,
+    pub text: String,
+    #[serde(default)]
+    pub words: Vec<CaptionWord>,
+}
+
+fn default_caption_font_px() -> f64 {
+    26.0
+}
+
+fn default_caption_max_words() -> u32 {
+    6
+}
+
+fn default_caption_model_id() -> String {
+    "tiny.en".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptionSettings {
+    pub enabled: bool,
+    pub style: CaptionStyle,
+    pub position: CaptionPosition,
+    #[serde(default = "default_caption_font_px")]
+    pub font_size_px: f64,
+    #[serde(default = "default_caption_max_words")]
+    pub max_words_per_line: u32,
+    #[serde(default = "default_caption_model_id")]
+    pub model_id: String,
+    #[serde(default)]
+    pub segments: Vec<CaptionSegment>,
+}
+
+impl Default for CaptionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            style: CaptionStyle::HighlightWord,
+            position: CaptionPosition::Bottom,
+            font_size_px: default_caption_font_px(),
+            max_words_per_line: default_caption_max_words(),
+            model_id: default_caption_model_id(),
+            segments: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectFile {
     pub schema_version: u16,
@@ -821,6 +902,8 @@ pub struct ProjectFile {
     pub webcam: WebcamSettings,
     #[serde(default)]
     pub shortcut_hud: ShortcutHudSettings,
+    #[serde(default)]
+    pub captions: CaptionSettings,
     #[serde(default)]
     pub cursor: CursorSettings,
     #[serde(default)]
@@ -844,6 +927,7 @@ impl ProjectFile {
             annotations: Vec::new(),
             webcam: WebcamSettings::default(),
             shortcut_hud: ShortcutHudSettings::default(),
+            captions: CaptionSettings::default(),
             cursor: CursorSettings::default(),
             zoom: ZoomSettings::default(),
             frame: FrameSettings::default(),
@@ -1187,6 +1271,49 @@ mod tests {
         });
         let json = serde_json::to_string(&v2).expect("serialize v2 webcam");
         let round: ProjectFile = serde_json::from_str(&json).expect("round-trip v2 webcam");
+        assert_eq!(round, v2);
+    }
+
+    #[test]
+    fn v1_1_project_loads_captions_defaults_and_round_trips() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "recording_path": "rec_v1_captions"
+        }"#;
+        let parsed: ProjectFile = serde_json::from_str(legacy_json).expect("parse legacy");
+        assert!(!parsed.captions.enabled);
+        assert_eq!(parsed.captions.style, CaptionStyle::HighlightWord);
+        assert_eq!(parsed.captions.position, CaptionPosition::Bottom);
+        assert_eq!(parsed.captions.font_size_px, 26.0);
+        assert_eq!(parsed.captions.max_words_per_line, 6);
+        assert_eq!(parsed.captions.model_id, "tiny.en");
+        assert!(parsed.captions.segments.is_empty());
+
+        let mut v2 = parsed;
+        v2.captions.enabled = true;
+        v2.captions.style = CaptionStyle::Boxed;
+        v2.captions.position = CaptionPosition::Top;
+        v2.captions.model_id = "base.en".to_string();
+        v2.captions.segments.push(CaptionSegment {
+            id: "cap-1".to_string(),
+            start_us: 1_000_000,
+            end_us: 2_500_000,
+            text: "Hello world".to_string(),
+            words: vec![
+                CaptionWord {
+                    start_us: 1_000_000,
+                    end_us: 1_700_000,
+                    text: "Hello".to_string(),
+                },
+                CaptionWord {
+                    start_us: 1_700_000,
+                    end_us: 2_500_000,
+                    text: "world".to_string(),
+                },
+            ],
+        });
+        let json = serde_json::to_string(&v2).expect("serialize captions");
+        let round: ProjectFile = serde_json::from_str(&json).expect("round-trip captions");
         assert_eq!(round, v2);
     }
 

@@ -21,6 +21,24 @@ pub struct ShortcutCapBadge {
     pub opacity: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptionBurnInStyle {
+    Minimal,
+    HighlightWord,
+    Boxed,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptionBurnInFrame {
+    pub words: Vec<String>,
+    pub active_word_index: Option<usize>,
+    pub x: f32,
+    pub y: f32,
+    pub max_width: f32,
+    pub font_size_px: f32,
+    pub style: CaptionBurnInStyle,
+}
+
 fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
     for &b in bytes {
         *hash ^= u64::from(b);
@@ -34,7 +52,7 @@ pub fn callout_placements_hash(
     content_rect: [f32; 4],
     placements: &[CalloutTextPlacement],
 ) -> u64 {
-    overlay_hud_hash(out_w, out_h, content_rect, placements, &[])
+    full_overlay_hash(out_w, out_h, content_rect, placements, &[], None)
 }
 
 pub fn overlay_hud_hash(
@@ -43,6 +61,17 @@ pub fn overlay_hud_hash(
     content_rect: [f32; 4],
     placements: &[CalloutTextPlacement],
     badges: &[ShortcutCapBadge],
+) -> u64 {
+    full_overlay_hash(out_w, out_h, content_rect, placements, badges, None)
+}
+
+pub fn full_overlay_hash(
+    out_w: u32,
+    out_h: u32,
+    content_rect: [f32; 4],
+    placements: &[CalloutTextPlacement],
+    badges: &[ShortcutCapBadge],
+    caption: Option<&CaptionBurnInFrame>,
 ) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     fnv1a_update(&mut h, &out_w.to_le_bytes());
@@ -67,6 +96,28 @@ pub fn overlay_hud_hash(
         }
         fnv1a_update(&mut h, b.label.as_bytes());
         fnv1a_update(&mut h, &[0xFD]);
+    }
+    match caption {
+        None => fnv1a_update(&mut h, &[0]),
+        Some(cap) => {
+            fnv1a_update(&mut h, &[1]);
+            let style_tag = match cap.style {
+                CaptionBurnInStyle::Minimal => 0u8,
+                CaptionBurnInStyle::HighlightWord => 1u8,
+                CaptionBurnInStyle::Boxed => 2u8,
+            };
+            fnv1a_update(&mut h, &[style_tag]);
+            for v in [cap.x, cap.y, cap.max_width, cap.font_size_px] {
+                fnv1a_update(&mut h, &v.to_bits().to_le_bytes());
+            }
+            let active_tag = cap.active_word_index.map_or(u32::MAX, |i| i as u32);
+            fnv1a_update(&mut h, &active_tag.to_le_bytes());
+            fnv1a_update(&mut h, &(cap.words.len() as u32).to_le_bytes());
+            for word in &cap.words {
+                fnv1a_update(&mut h, word.as_bytes());
+                fnv1a_update(&mut h, &[0xFC]);
+            }
+        }
     }
     h
 }
@@ -213,6 +264,18 @@ pub fn rasterize_overlay_with_hud(
     placements: &[CalloutTextPlacement],
     badges: &[ShortcutCapBadge],
 ) -> Result<Vec<u8>, String> {
+    rasterize_full_overlay(out_w, out_h, content_rect, placements, badges, None)
+}
+
+/// Rasterizes callout text, shortcut cap badges, and optional burn-in captions into a premultiplied RGBA8 buffer.
+pub fn rasterize_full_overlay(
+    out_w: u32,
+    out_h: u32,
+    content_rect: [f32; 4],
+    placements: &[CalloutTextPlacement],
+    badges: &[ShortcutCapBadge],
+    caption: Option<&CaptionBurnInFrame>,
+) -> Result<Vec<u8>, String> {
     let w = out_w.max(1);
     let h = out_h.max(1);
     let expected_len = (w as usize) * (h as usize) * 4;
@@ -224,7 +287,8 @@ pub fn rasterize_overlay_with_hud(
         .iter()
         .filter(|b| !b.label.trim().is_empty() && b.opacity > 0.01)
         .collect();
-    if active.is_empty() && active_badges.is_empty() {
+    let active_caption = caption.filter(|c| c.words.iter().any(|word| !word.trim().is_empty()));
+    if active.is_empty() && active_badges.is_empty() && active_caption.is_none() {
         return Ok(vec![0u8; expected_len]);
     }
 
@@ -362,6 +426,10 @@ pub fn rasterize_overlay_with_hud(
         svg.push_str("</g>");
     }
 
+    if let Some(cap) = active_caption {
+        append_caption_svg(&mut svg, cap, w as f32, h as f32);
+    }
+
     svg.push_str("</svg>");
 
     let opts = usvg::Options::default();
@@ -375,6 +443,147 @@ pub fn rasterize_overlay_with_hud(
         &mut pixmap.as_mut(),
     );
     Ok(pixmap.take())
+}
+
+fn append_caption_svg(svg: &mut String, cap: &CaptionBurnInFrame, canvas_w: f32, canvas_h: f32) {
+    let font_px = cap.font_size_px.clamp(12.0, 54.0);
+    let glyph_scale = font_px / 12.0;
+    let advance_x = 10.0 * glyph_scale * 0.86;
+    let word_gap = (advance_x * 0.72).max(font_px * 0.32);
+    let pill_pad_x = font_px * 0.28;
+    let pill_pad_y = font_px * 0.16;
+    let line_h = font_px * 1.48;
+    let pad_x = font_px * 0.82;
+    let pad_y = font_px * 0.48;
+    let stroke_w = (font_px * 0.12).max(1.5);
+    let max_line_w = (cap.max_width - pad_x * 2.0).clamp(80.0, (canvas_w - 32.0).max(80.0));
+
+    let mut lines: Vec<Vec<(usize, &str, f32)>> = Vec::new();
+    let mut cur_line: Vec<(usize, &str, f32)> = Vec::new();
+    let mut cur_w = 0.0f32;
+    for (idx, raw) in cap.words.iter().enumerate() {
+        let word = raw.trim();
+        if word.is_empty() {
+            continue;
+        }
+        let ww = word.chars().count() as f32 * advance_x;
+        let extra = if cur_line.is_empty() {
+            ww
+        } else {
+            word_gap + ww
+        };
+        if !cur_line.is_empty() && cur_w + extra > max_line_w {
+            lines.push(std::mem::take(&mut cur_line));
+            cur_w = 0.0;
+        }
+        let step = if cur_line.is_empty() {
+            ww
+        } else {
+            word_gap + ww
+        };
+        cur_line.push((idx, word, ww));
+        cur_w += step;
+    }
+    if !cur_line.is_empty() {
+        lines.push(cur_line);
+    }
+    if lines.is_empty() {
+        return;
+    }
+
+    let line_widths: Vec<f32> = lines
+        .iter()
+        .map(|line| {
+            line.iter().map(|(_, _, ww)| *ww).sum::<f32>()
+                + word_gap * (line.len().saturating_sub(1) as f32)
+        })
+        .collect();
+    let block_inner_w = line_widths.iter().copied().fold(0.0f32, f32::max);
+    let block_inner_h = lines.len() as f32 * line_h - (line_h - font_px);
+    let box_w = block_inner_w + pad_x * 2.0;
+    let box_h = block_inner_h + pad_y * 2.0;
+    let cx = cap.x.clamp(
+        box_w * 0.5 + 12.0,
+        (canvas_w - box_w * 0.5 - 12.0).max(box_w * 0.5),
+    );
+    let cy = cap.y.clamp(
+        box_h * 0.5 + 12.0,
+        (canvas_h - box_h * 0.5 - 12.0).max(box_h * 0.5),
+    );
+    let box_x = cx - box_w * 0.5;
+    let box_y = cy - box_h * 0.5;
+
+    match cap.style {
+        CaptionBurnInStyle::Minimal => {
+            let _ = writeln!(
+                svg,
+                r#"<rect x="{box_x:.2}" y="{box_y:.2}" width="{box_w:.2}" height="{box_h:.2}" rx="{:.2}" fill="rgb(17,18,20)" fill-opacity="0.78"/>"#,
+                font_px * 0.42
+            );
+        }
+        CaptionBurnInStyle::HighlightWord => {
+            let _ = writeln!(
+                svg,
+                r#"<rect x="{box_x:.2}" y="{box_y:.2}" width="{box_w:.2}" height="{box_h:.2}" rx="{:.2}" fill="rgb(17,18,20)" fill-opacity="0.86" stroke="rgb(255,255,255)" stroke-opacity="0.24" stroke-width="1.2"/>"#,
+                font_px * 0.42
+            );
+        }
+        CaptionBurnInStyle::Boxed => {
+            let _ = writeln!(
+                svg,
+                r#"<rect x="{box_x:.2}" y="{box_y:.2}" width="{box_w:.2}" height="{box_h:.2}" rx="{:.2}" fill="rgb(17,18,20)" fill-opacity="0.94" stroke="rgb(255,255,255)" stroke-opacity="0.92" stroke-width="1.8"/>"#,
+                font_px * 0.24
+            );
+        }
+    }
+
+    for (li, line) in lines.iter().enumerate() {
+        let lw = line_widths[li];
+        let mut wx = cx - lw * 0.5;
+        let wy = box_y + pad_y + li as f32 * line_h;
+        for &(word_idx, word, ww) in line {
+            let is_active = cap.active_word_index == Some(word_idx);
+            let (glyph_color, glyph_opacity) = match cap.style {
+                CaptionBurnInStyle::HighlightWord if is_active => {
+                    let _ = writeln!(
+                        svg,
+                        r#"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.2}" fill="rgb(255,255,255)"/>"#,
+                        wx - pill_pad_x,
+                        wy - pill_pad_y,
+                        ww + pill_pad_x * 2.0,
+                        font_px + pill_pad_y * 2.0,
+                        font_px * 0.22
+                    );
+                    ("rgb(17,18,20)", 1.0f32)
+                }
+                CaptionBurnInStyle::HighlightWord => ("rgb(255,255,255)", 0.80f32),
+                CaptionBurnInStyle::Boxed if is_active => {
+                    let _ = writeln!(
+                        svg,
+                        r#"<line x1="{wx:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="rgb(255,255,255)" stroke-width="2.2" stroke-linecap="round"/>"#,
+                        wy + font_px + 3.0,
+                        wx + ww,
+                        wy + font_px + 3.0
+                    );
+                    ("rgb(255,255,255)", 1.0f32)
+                }
+                _ => ("rgb(255,255,255)", 0.96f32),
+            };
+            for (ci, ch) in word.chars().enumerate() {
+                let d = stroke_glyph_path(ch);
+                if d.is_empty() {
+                    continue;
+                }
+                let gx = wx + ci as f32 * advance_x;
+                let _ = writeln!(
+                    svg,
+                    r#"<path d="{d}" transform="translate({gx:.2},{wy:.2}) scale({glyph_scale:.4})" fill="none" stroke="{glyph_color}" stroke-opacity="{glyph_opacity:.2}" stroke-width="{:.3}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+                    stroke_w / glyph_scale.max(1e-4)
+                );
+            }
+            wx += ww + word_gap;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -440,5 +649,64 @@ mod tests {
             opaque > 200,
             "expected visible shortcut badge pixels, got {opaque}"
         );
+    }
+
+    #[test]
+    fn caption_burn_in_rasterizes_all_styles_and_active_word_changes_hash() {
+        let base_cap = CaptionBurnInFrame {
+            words: vec![
+                "Hello".to_string(),
+                "Acuta".to_string(),
+                "world".to_string(),
+            ],
+            active_word_index: Some(0),
+            x: 240.0,
+            y: 96.0,
+            max_width: 420.0,
+            font_size_px: 24.0,
+            style: CaptionBurnInStyle::HighlightWord,
+        };
+        let mut shifted_cap = base_cap.clone();
+        shifted_cap.active_word_index = Some(1);
+
+        let h0 = full_overlay_hash(
+            480,
+            140,
+            [0.0, 0.0, 480.0, 140.0],
+            &[],
+            &[],
+            Some(&base_cap),
+        );
+        let h1 = full_overlay_hash(
+            480,
+            140,
+            [0.0, 0.0, 480.0, 140.0],
+            &[],
+            &[],
+            Some(&shifted_cap),
+        );
+        assert_ne!(h0, h1);
+
+        for style in [
+            CaptionBurnInStyle::Minimal,
+            CaptionBurnInStyle::HighlightWord,
+            CaptionBurnInStyle::Boxed,
+        ] {
+            let mut cap = base_cap.clone();
+            cap.style = style;
+            let buf =
+                rasterize_full_overlay(480, 140, [0.0, 0.0, 480.0, 140.0], &[], &[], Some(&cap))
+                    .expect("rasterize caption");
+            let opaque = buf
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[3] > 64)
+                .count();
+            assert!(
+                opaque > 400,
+                "expected caption pixels for {style:?}, got {opaque}"
+            );
+        }
     }
 }

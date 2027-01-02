@@ -13,6 +13,12 @@ import {
   createDefaultAnnotation,
   createDefaultPrivacyMask,
 } from "../annotationModel";
+import {
+  DEFAULT_CAPTION_SETTINGS,
+  activeCaptionAtUs,
+  normalizeCaptionStyle,
+  resolveCaptionPositionY,
+} from "../captionModel";
 import { AudioPlaybackEngine } from "../audioPlayback";
 import {
   RenderCursorAtlasWasm,
@@ -35,6 +41,7 @@ import {
   removeSpeedSegmentCommand,
   removeZoomSegmentCommand,
   updateAnnotationCommand,
+  updateCaptionsCommand,
   updateEditsCommand,
   updateExportCommand,
   updateFrameCommand,
@@ -61,9 +68,12 @@ import { invokeCommand, isTauriRuntime, listenEvent } from "../ipc";
 import type {
   AudioWaveformPeaks,
   AutoZoomSettings,
+  CaptionModelsResponse,
+  CaptionSegment,
   DesktopWallpaperInfo,
   EditorProjectWorkspace,
   ExportJobStatus,
+  OfflineTranscriptionResult,
   PreviewIndexPayload,
   ProjectFile,
   ProxyStatusEvent,
@@ -101,7 +111,11 @@ import {
   synthesizeFallbackWaveform,
 } from "../speedModel";
 import { formatTimecodeUs } from "../telemetryDebugModel";
-import { getClipTrimBounds, resolvePlaybackSourceTime } from "../timelineModel";
+import {
+  cutRangeFromEdits,
+  getClipTrimBounds,
+  resolvePlaybackSourceTime,
+} from "../timelineModel";
 import {
   DEFAULT_SHORTCUT_HUD_SETTINGS,
   DEFAULT_WEBCAM_SETTINGS,
@@ -118,6 +132,7 @@ import {
 } from "../webgpuPreview";
 import type {
   CalloutOverlayPlacement,
+  CaptionBurnInInput,
   CompositorCursorInput,
   CompositorRippleInput,
   ShortcutHudBadgeInput,
@@ -203,6 +218,14 @@ export function EditorShell() {
   const [cursorAtlasReady, setCursorAtlasReady] = createSignal(false);
   const [waveforms, setWaveforms] = createSignal<Array<AudioWaveformPeaks>>([]);
   const [webcamUrl, setWebcamUrl] = createSignal<string | null>(null);
+  const [captionModels, setCaptionModels] =
+    createSignal<CaptionModelsResponse | null>(null);
+  const [captionBusyAction, setCaptionBusyAction] = createSignal<string | null>(
+    null,
+  );
+  const [captionStatusNote, setCaptionStatusNote] = createSignal<string | null>(
+    null,
+  );
   const [bgImageReadyTick, setBgImageReadyTick] = createSignal(0);
   const [gpuRendererTick, setGpuRendererTick] = createSignal(0);
   const [bakedTracks, setBakedTracks] = createSignal<BakedMotionTracks | null>(
@@ -922,6 +945,32 @@ export function EditorShell() {
             ...p?.shortcut_hud,
           };
           const activeCaps = activeShortcutCapsAtUs(hudCfg, tUs);
+          const captionCfg = {
+            ...DEFAULT_CAPTION_SETTINGS,
+            ...p?.captions,
+          };
+          const activeCaptionState = activeCaptionAtUs(captionCfg, tUs);
+          const activeCaptionInput: CaptionBurnInInput | null =
+            activeCaptionState
+              ? {
+                  words: activeCaptionState.words,
+                  activeWordIndex: activeCaptionState.activeWordIndex,
+                  x: canvas.width * 0.5,
+                  y: resolveCaptionPositionY(
+                    captionCfg.position,
+                    canvas.height,
+                  ),
+                  maxWidth: canvas.width * 0.8,
+                  fontSizePx: Math.min(
+                    54,
+                    Math.max(
+                      14,
+                      captionCfg.font_size_px * (canvas.height / 720),
+                    ),
+                  ),
+                  style: normalizeCaptionStyle(captionCfg.style),
+                }
+              : null;
           const wcCfg = {
             ...DEFAULT_WEBCAM_SETTINGS,
             ...p?.webcam,
@@ -943,7 +992,9 @@ export function EditorShell() {
             gpuRenderer.uploadWebcamSource(webcamVideoRef);
           }
           const hasCalloutTex =
-            activeCallouts.length > 0 || activeCaps.length > 0;
+            activeCallouts.length > 0 ||
+            activeCaps.length > 0 ||
+            activeCaptionInput !== null;
           if (gpuRenderer) {
             if (!hasCalloutTex) {
               gpuRenderer.clearOverlay();
@@ -1023,13 +1074,14 @@ export function EditorShell() {
                   opacity: c.opacity,
                 }),
               );
-              const ovlKey = `${canvas.width}x${canvas.height}|${JSON.stringify(placements)}|${JSON.stringify(badges)}`;
+              const ovlKey = `${canvas.width}x${canvas.height}|${JSON.stringify(placements)}|${JSON.stringify(badges)}|${JSON.stringify(activeCaptionInput)}`;
               const rgba = rasterizeCalloutOverlayCanvas(
                 canvas.width,
                 canvas.height,
                 [oU[4], oU[5], oU[6], oU[7]],
                 placements,
                 badges,
+                activeCaptionInput,
               );
               if (rgba) {
                 gpuRenderer.setOverlayRgba(
@@ -1737,6 +1789,120 @@ export function EditorShell() {
     }
   };
 
+  const refreshCaptionModels = async () => {
+    if (!tauri) {
+      return;
+    }
+    try {
+      const res = await invokeCommand<CaptionModelsResponse>(
+        "list_caption_models",
+      );
+      setCaptionModels(res);
+    } catch {
+      /* optional offline lookup */
+    }
+  };
+
+  const downloadCaptionModel = async (modelId: string) => {
+    if (!tauri) {
+      setCaptionStatusNote("Model download requires the desktop app runtime.");
+      return;
+    }
+    setCaptionBusyAction("download");
+    setCaptionStatusNote(`Downloading ${modelId}...`);
+    try {
+      const res = await invokeCommand<CaptionModelsResponse>(
+        "download_caption_model",
+        { modelId },
+      );
+      setCaptionModels(res);
+      setCaptionStatusNote(`Model ${modelId} is ready locally.`);
+    } catch (error) {
+      setCaptionStatusNote(String(error));
+    } finally {
+      setCaptionBusyAction(null);
+    }
+  };
+
+  const transcribeCaptions = async (
+    modelId: string,
+  ): Promise<OfflineTranscriptionResult | null> => {
+    const ws = workspace();
+    if (!ws) {
+      return null;
+    }
+    if (!tauri) {
+      setCaptionStatusNote(
+        "Browser preview loaded sample word-level captions.",
+      );
+      return null;
+    }
+    setCaptionBusyAction("transcribe");
+    setCaptionStatusNote("Transcribing audio locally...");
+    try {
+      const res = await invokeCommand<OfflineTranscriptionResult>(
+        "transcribe_recording_captions",
+        {
+          recordingFolder: ws.recording_folder,
+          modelId,
+        },
+      );
+      dispatchCommand(
+        updateCaptionsCommand(
+          {
+            enabled: res.segments.length > 0,
+            model_id: modelId,
+            segments: res.segments,
+          },
+          "Transcribe captions",
+        ),
+      );
+      setCaptionStatusNote(
+        res.note ??
+          `Transcribed ${res.segments.length} cues via ${res.engine}.`,
+      );
+      return res;
+    } catch (error) {
+      setCaptionStatusNote(String(error));
+      return null;
+    } finally {
+      setCaptionBusyAction(null);
+    }
+  };
+
+  const exportCaptionsFile = async (format: "srt" | "vtt") => {
+    const ws = workspace();
+    const p = project();
+    if (!ws || !p) {
+      return;
+    }
+    if (!tauri) {
+      throw new Error("desktop export unavailable");
+    }
+    const path = await invokeCommand<string>("export_captions_file", {
+      recordingFolder: ws.recording_folder,
+      format,
+      segments: p.captions?.segments ?? [],
+    });
+    setCaptionStatusNote(`Saved ${path}`);
+  };
+
+  const cutCaptionPhrase = (seg: CaptionSegment) => {
+    const p = project();
+    if (!p) {
+      return;
+    }
+    const next = cutRangeFromEdits(
+      p.edits,
+      seg.start_us,
+      seg.end_us,
+      durationUs(),
+    );
+    if (next) {
+      dispatchCommand(updateEditsCommand("Cut caption phrase", next));
+    }
+  };
+
   const addPrivacyMaskAtPlayhead = () => {
     const id = `msk-${Date.now()}`;
     const mask = createDefaultPrivacyMask(id, currentTimeUs(), durationUs());
@@ -2064,6 +2230,7 @@ export function EditorShell() {
       annots: p?.annotations ?? [],
       webcam: p?.webcam ?? null,
       hud: p?.shortcut_hud ?? null,
+      captions: p?.captions ?? null,
     });
   });
 
@@ -2108,6 +2275,7 @@ export function EditorShell() {
 
     const params = new URLSearchParams(window.location.search);
     void initializeWorkspace(params.get("folder"));
+    void refreshCaptionModels();
 
     const unlisteners: Array<() => void> = [];
     if (tauri) {
@@ -2777,6 +2945,14 @@ export function EditorShell() {
             shortcutCapTimestampsUs={(
               project()?.shortcut_hud?.events ?? []
             ).map((ev) => ev.t_us)}
+            captionRanges={
+              project()?.captions?.enabled
+                ? (project()?.captions?.segments ?? []).map((seg) => ({
+                    start_us: seg.start_us,
+                    end_us: seg.end_us,
+                  }))
+                : []
+            }
             losslessZoomLimit={losslessZoomLimit()}
             selection={selection()}
             onSelect={setSelection}
@@ -2864,6 +3040,14 @@ export function EditorShell() {
           onClearWebcamVideo={clearWebcamVideo}
           onSeek={seekToUs}
           currentTimeUs={currentTimeUs()}
+          captionModels={captionModels()}
+          captionBusyAction={captionBusyAction()}
+          captionStatusNote={captionStatusNote()}
+          onDownloadCaptionModel={downloadCaptionModel}
+          onTranscribeCaptions={transcribeCaptions}
+          onExportCaptions={exportCaptionsFile}
+          onRefreshCaptionModels={refreshCaptionModels}
+          onCutCaptionPhrase={cutCaptionPhrase}
         />
       </div>
 

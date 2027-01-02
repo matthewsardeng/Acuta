@@ -303,6 +303,55 @@ export interface ShortcutHudSettings {
   events: Array<ShortcutCapEvent>;
 }
 
+export type CaptionStyle = "minimal" | "highlight_word" | "boxed" | "unknown";
+export type CaptionPosition = "bottom" | "top" | "center" | "unknown";
+
+export interface CaptionWord {
+  start_us: number;
+  end_us: number;
+  text: string;
+}
+
+export interface CaptionSegment {
+  id: string;
+  start_us: number;
+  end_us: number;
+  text: string;
+  words: Array<CaptionWord>;
+}
+
+export interface CaptionSettings {
+  enabled: boolean;
+  style: CaptionStyle;
+  position: CaptionPosition;
+  font_size_px: number;
+  max_words_per_line: number;
+  model_id: string;
+  segments: Array<CaptionSegment>;
+}
+
+export interface CaptionModelInfo {
+  id: string;
+  label: string;
+  size_mb: number;
+  filename: string;
+  url: string;
+  installed: boolean;
+  path?: string | null;
+}
+
+export interface CaptionModelsResponse {
+  models_dir: string;
+  whisper_cli_path?: string | null;
+  models: Array<CaptionModelInfo>;
+}
+
+export interface OfflineTranscriptionResult {
+  engine: string;
+  segments: Array<CaptionSegment>;
+  note?: string | null;
+}
+
 export interface RecordingManifestData {
   schema_version: number;
   qpc_freq: number;
@@ -677,6 +726,7 @@ export interface ProjectFile {
   annotations?: Array<AnnotationItem>;
   webcam?: WebcamSettings;
   shortcut_hud?: ShortcutHudSettings;
+  captions?: CaptionSettings;
   cursor: CursorSettings;
   zoom: ZoomSettings;
   frame: FrameSettings;

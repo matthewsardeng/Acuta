@@ -71,6 +71,7 @@ export interface TimelineProps {
   clickTimestampsUs: ReadonlyArray<number>;
   zoomMarkTimestampsUs?: ReadonlyArray<number>;
   shortcutCapTimestampsUs?: ReadonlyArray<number>;
+  captionRanges?: ReadonlyArray<{ start_us: number; end_us: number }>;
   losslessZoomLimit: number;
   selection: EditorSelection;
   onSelect: (sel: EditorSelection) => void;
@@ -772,6 +773,16 @@ export function Timeline(props: TimelineProps) {
       }
     }
 
+    const capRanges = props.captionRanges ?? [];
+    if (capRanges.length > 0) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.42)";
+      for (const range of capRanges) {
+        const x1 = Math.round(range.start_us * scale);
+        const x2 = Math.max(x1 + 2, Math.round(range.end_us * scale));
+        ctx.fillRect(x1, RULER_HEIGHT_PX - 2, x2 - x1, 2);
+      }
+    }
+
     ctx.fillStyle = "#141416";
     ctx.fillRect(0, RULER_HEIGHT_PX, width, TRACK_HEIGHT_PX);
 
@@ -1127,6 +1138,14 @@ export function Timeline(props: TimelineProps) {
               onClick={() => props.onSelect({ kind: "shortcuts" })}
             >
               Keys
+            </button>
+            <button
+              type="button"
+              class="bar-chip timeline-chip"
+              aria-pressed={props.selection.kind === "captions"}
+              onClick={() => props.onSelect({ kind: "captions" })}
+            >
+              Captions
             </button>
           </fieldset>
           <button

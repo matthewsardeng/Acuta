@@ -19,13 +19,14 @@ pub use manifest::{
 };
 pub use project::{
     format_modifier_shortcut, AnnotationItem, AnnotationKind, AspectRatioPreset,
-    AudioProjectSettings, AudioTracksSettings, AutoZoomSettings, AutoZoomTriggers,
-    ClickEffectStyle, CursorRenderer, CursorSettings, DeviceFrameKind, EasingCurve, EditRange,
-    ExportSettings, FrameBackground, FrameSettings, GradientStop, IdleHideSettings,
-    MicAudioSettings, PaddingSides, PrivacyMask, PrivacyMaskKind, ProjectFile, RippleSettings,
-    ShadowSettings, ShortcutCapEvent, ShortcutHudPosition, ShortcutHudSettings, SourceCrop,
-    SpeedSegment, SpringSettings, SystemAudioSettings, WebcamSettings, WebcamShape,
-    WebcamZoomBehavior, ZoomEase, ZoomSegment, ZoomSegmentOrigin, ZoomSettings, ZoomTarget,
+    AudioProjectSettings, AudioTracksSettings, AutoZoomSettings, AutoZoomTriggers, CaptionPosition,
+    CaptionSegment, CaptionSettings, CaptionStyle, CaptionWord, ClickEffectStyle, CursorRenderer,
+    CursorSettings, DeviceFrameKind, EasingCurve, EditRange, ExportSettings, FrameBackground,
+    FrameSettings, GradientStop, IdleHideSettings, MicAudioSettings, PaddingSides, PrivacyMask,
+    PrivacyMaskKind, ProjectFile, RippleSettings, ShadowSettings, ShortcutCapEvent,
+    ShortcutHudPosition, ShortcutHudSettings, SourceCrop, SpeedSegment, SpringSettings,
+    SystemAudioSettings, WebcamSettings, WebcamShape, WebcamZoomBehavior, ZoomEase, ZoomSegment,
+    ZoomSegmentOrigin, ZoomSettings, ZoomTarget,
 };
 pub use timeline::{
     derive_pointer_gestures, parse_hwnd_token, ActiveClickMarker, CaptureSpacePoint,

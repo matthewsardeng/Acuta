@@ -1,7 +1,13 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import {
+  DEFAULT_CAPTION_SETTINGS,
+  createDefaultCaptionSegment,
+} from "../captionModel";
+import {
+  addCaptionSegmentCommand,
   addShortcutCapCommand,
   removeAnnotationCommand,
+  removeCaptionSegmentCommand,
   removePrivacyMaskCommand,
   removeShortcutCapCommand,
   removeSpeedSegmentCommand,
@@ -9,6 +15,8 @@ import {
   resolveInspectorPanel,
   updateAnnotationCommand,
   updateAudioCommand,
+  updateCaptionSegmentCommand,
+  updateCaptionsCommand,
   updateCursorCommand,
   updateEditsCommand,
   updateFrameCommand,
@@ -32,10 +40,13 @@ import {
 import type {
   AnnotationItem,
   AutoZoomSettings,
+  CaptionModelsResponse,
+  CaptionSegment,
   ClickEffectStyle,
   DeviceFrameKind,
   EasingCurve,
   FrameBackground,
+  OfflineTranscriptionResult,
   PaddingSides,
   PrivacyMask,
   ProjectFile,
@@ -69,6 +80,7 @@ import {
 } from "../webcamShortcutModel";
 import { MicIcon, SpeakerIcon, TrimIcon, ZoomInIcon } from "./icons/Icons";
 import { AnnotationInspectorSection } from "./inspector/AnnotationInspectorSection";
+import { CaptionsInspectorSection } from "./inspector/CaptionsInspectorSection";
 import { PrivacyMaskInspectorSection } from "./inspector/PrivacyMaskInspectorSection";
 import { ShortcutHudInspectorSection } from "./inspector/ShortcutHudInspectorSection";
 import { SilenceTrimSection } from "./inspector/SilenceTrimSection";
@@ -135,6 +147,16 @@ export interface ContextualInspectorProps {
   onClearWebcamVideo?: () => void;
   onSeek?: (timeUs: number) => void;
   currentTimeUs?: number;
+  captionModels?: CaptionModelsResponse | null;
+  captionBusyAction?: string | null;
+  captionStatusNote?: string | null;
+  onDownloadCaptionModel?: (modelId: string) => Promise<void>;
+  onTranscribeCaptions?: (
+    modelId: string,
+  ) => Promise<OfflineTranscriptionResult | null>;
+  onExportCaptions?: (format: "srt" | "vtt") => Promise<void>;
+  onRefreshCaptionModels?: () => Promise<void>;
+  onCutCaptionPhrase?: (seg: CaptionSegment) => void;
 }
 
 export function ContextualInspector(props: ContextualInspectorProps) {
@@ -2337,6 +2359,53 @@ export function ContextualInspector(props: ContextualInspectorProps) {
                   props.onDispatch(removeShortcutCapCommand(id))
                 }
                 onSeek={(timeUs) => props.onSeek?.(timeUs)}
+              />
+            </Match>
+
+            <Match when={activePanel() === "captions"}>
+              <CaptionsInspectorSection
+                captions={{
+                  ...DEFAULT_CAPTION_SETTINGS,
+                  ...p().captions,
+                }}
+                modelsInfo={props.captionModels ?? null}
+                busyAction={props.captionBusyAction ?? null}
+                statusNote={props.captionStatusNote ?? null}
+                onUpdate={(patch, label, mergeKey) =>
+                  props.onDispatch(
+                    updateCaptionsCommand(patch, label, mergeKey),
+                  )
+                }
+                onAddSegment={() => {
+                  const id = `cap-${Date.now()}`;
+                  props.onDispatch(
+                    addCaptionSegmentCommand(
+                      createDefaultCaptionSegment(id, props.currentTimeUs ?? 0),
+                    ),
+                  );
+                }}
+                onUpdateSegment={(id, patch, label, mergeKey) =>
+                  props.onDispatch(
+                    updateCaptionSegmentCommand(id, patch, label, mergeKey),
+                  )
+                }
+                onDeleteSegment={(id) =>
+                  props.onDispatch(removeCaptionSegmentCommand(id))
+                }
+                onCutPhrase={(seg) => props.onCutCaptionPhrase?.(seg)}
+                onSeek={(timeUs) => props.onSeek?.(timeUs)}
+                onDownloadModel={(modelId) =>
+                  props.onDownloadCaptionModel?.(modelId) ?? Promise.resolve()
+                }
+                onTranscribe={(modelId) =>
+                  props.onTranscribeCaptions?.(modelId) ?? Promise.resolve(null)
+                }
+                onExportFile={(format) =>
+                  props.onExportCaptions?.(format) ?? Promise.resolve()
+                }
+                onRefreshModels={() =>
+                  props.onRefreshCaptionModels?.() ?? Promise.resolve()
+                }
               />
             </Match>
 

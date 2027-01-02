@@ -2,6 +2,8 @@ import type {
   AnnotationItem,
   AudioProjectSettings,
   AutoZoomSettings,
+  CaptionSegment,
+  CaptionSettings,
   CursorSettings,
   EditRange,
   EditorProjectWorkspace,
@@ -14,6 +16,10 @@ import type {
   WebcamSettings,
   ZoomSegment,
 } from "./ipc";
+import {
+  DEFAULT_CAPTION_SETTINGS,
+  syncSegmentWordsFromText,
+} from "./captionModel";
 import {
   DEFAULT_SHORTCUT_HUD_SETTINGS,
   DEFAULT_WEBCAM_SETTINGS,
@@ -31,6 +37,7 @@ export type EditorSelection =
   | { kind: "annotation"; id: string }
   | { kind: "webcam" }
   | { kind: "shortcuts" }
+  | { kind: "captions" }
   | { kind: "cursor" }
   | { kind: "frame" }
   | { kind: "audio" };
@@ -359,6 +366,78 @@ export function removeShortcutCapCommand(id: string): EditorCommand {
     };
     hud.events = hud.events.filter((e) => e.id !== id);
     draft.shortcut_hud = hud;
+  });
+}
+
+export function updateCaptionsCommand(
+  patch: Partial<CaptionSettings>,
+  label = "Update captions",
+  mergeKey?: string,
+): EditorCommand {
+  const copy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      draft.captions = {
+        ...DEFAULT_CAPTION_SETTINGS,
+        ...draft.captions,
+        ...structuredClone(copy),
+      };
+    },
+    mergeKey,
+  );
+}
+
+export function addCaptionSegmentCommand(
+  segment: CaptionSegment,
+): EditorCommand {
+  const copy = structuredClone(segment);
+  return createPatchProjectCommand("Add caption", (draft) => {
+    const captions = {
+      ...DEFAULT_CAPTION_SETTINGS,
+      ...draft.captions,
+    };
+    const next = [...captions.segments, structuredClone(copy)];
+    next.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+    captions.segments = next;
+    captions.enabled = true;
+    draft.captions = captions;
+  });
+}
+
+export function updateCaptionSegmentCommand(
+  id: string,
+  patch: Partial<CaptionSegment>,
+  label = "Edit caption",
+  mergeKey?: string,
+): EditorCommand {
+  const copy = structuredClone(patch);
+  return createPatchProjectCommand(
+    label,
+    (draft) => {
+      const captions = {
+        ...DEFAULT_CAPTION_SETTINGS,
+        ...draft.captions,
+      };
+      captions.segments = captions.segments
+        .map((seg) =>
+          seg.id === id ? { ...seg, ...structuredClone(copy) } : seg,
+        )
+        .sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us);
+      draft.captions = captions;
+    },
+    mergeKey,
+  );
+}
+
+export function removeCaptionSegmentCommand(id: string): EditorCommand {
+  return createPatchProjectCommand("Delete caption", (draft) => {
+    const captions = {
+      ...DEFAULT_CAPTION_SETTINGS,
+      ...draft.captions,
+    };
+    captions.segments = captions.segments.filter((s) => s.id !== id);
+    draft.captions = captions;
   });
 }
 
@@ -759,6 +838,34 @@ export function createSyntheticEditorWorkspace(): EditorProjectWorkspace {
             t_us: 2_000_000,
             duration_ms: 1400,
             label: "Ctrl+K",
+          },
+        ],
+      },
+      captions: {
+        ...structuredClone(DEFAULT_CAPTION_SETTINGS),
+        enabled: true,
+        segments: [
+          {
+            id: "cap-demo-1",
+            start_us: 500_000,
+            end_us: 3_500_000,
+            text: "Local offline captions stay on device",
+            words: syncSegmentWordsFromText(
+              "Local offline captions stay on device",
+              500_000,
+              3_500_000,
+            ),
+          },
+          {
+            id: "cap-demo-2",
+            start_us: 4_000_000,
+            end_us: 7_200_000,
+            text: "Click any phrase to edit or cut",
+            words: syncSegmentWordsFromText(
+              "Click any phrase to edit or cut",
+              4_000_000,
+              7_200_000,
+            ),
           },
         ],
       },
